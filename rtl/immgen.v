@@ -1,10 +1,10 @@
 module immgen (
     input [31:0] instr, // 32-bit Instruction
-    input [2:0] imm_sel, //Immediate Type to Decode - R, I, S, SB, U, UJ
+    input [2:0] imm_sel, //Immediate Type to Decode - I, S, SB, U, UJ
     output reg [31:0] imm // Rebuilt Immediate
 );
 
-    // imm_sel: 0 = I-type, 1 = S-type, 2 = B-type, 3 = U-type, 4 = J-type
+    // imm_sel: 0 = I-type, 1 = S-type, 2 = SB-type, 3 = U-type, 4 = UJ-type
     always @(*)
         begin
             case (imm_sel) 
