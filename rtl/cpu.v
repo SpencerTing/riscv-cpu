@@ -1,0 +1,64 @@
+module cpu (
+    input clk,
+    input reset
+);
+    // Block 1: PC
+    reg [31:0] pc;
+    wire [31:0] pc_next;
+
+    assign pc_next = pc + 4;
+
+    always @(posedge clk) begin
+        if(reset)
+            pc <= 32'd0;
+        else pc <= pc_next;
+    end
+
+    // Block 2: Instruction Memory
+    wire [31:0] instr;
+    imem #(.INIT_FILE("tb/prog_a.hex")) imem_inst (.instr_addr(pc), .instr(instr));
+
+    // Block 3: Control Decoder
+    wire reg_write;
+    wire [1:0] alu_src_a; // 0 = rs1, 1 = PC, 2 = zero
+    wire alu_src_b; // 0 = rs2, 1 = imm
+    wire [3:0] alu_op;
+    wire [2:0] imm_sel; // 0 = I, 1 = S, 2 = B, 3 = U, 4 = J
+    wire mem_write;
+    wire [1:0] result_src; // 0 = ALU, 1 = memory, 2 = PC + 4
+    wire branch;
+    wire jump;
+    wire jalr;
+
+    decoder decoder_inst (.instr(instr), .reg_write(reg_write), .alu_src_a(alu_src_a),
+                 .alu_src_b(alu_src_b), .alu_op(alu_op), .imm_sel(imm_sel),
+                 .mem_write(mem_write), .result_src(result_src),
+                 .branch(branch), .jump(jump), .jalr(jalr));
+    
+    wire [31:0] result;
+    wire [31:0] rs1_data;
+    wire [31:0] rs2_data;
+    regfile regfile_inst (.clk(clk), .we(reg_write & ~reset), .rs1(instr[19:15]), .rs2(instr[24:20]), 
+                .rd(instr[11:7]), .rd_data(result), .rs1_data(rs1_data), .rs2_data(rs2_data));
+    // N.T we = reg_write & ~reset to avoid CPU from repeatedly executing the first instruction (stored on pc = 0) when the cpu is in reset
+
+    wire [31:0] imm;
+    immgen immgen_inst (.instr(instr), .imm_sel(imm_sel), .imm(imm));
+
+    wire [31:0] alu_a;
+    wire [31:0] alu_b;
+    wire [31:0] alu_result;
+    wire alu_zero;
+    alu alu_inst (.a(alu_a), .b(alu_b), .alu_op(alu_op), .result(alu_result), .zero(alu_zero));
+
+    // Muxes
+    // 1) alu_src_a : 0 = rs1, 1 = PC, 2 = zero
+    assign alu_a = (alu_src_a == 2'd0) ? rs1_data : ( (alu_src_a == 2'd1) ? pc : 32'd0);
+
+    // 2) alu_src_b : 0 = rs2, 1 = imm
+    assign alu_b = (alu_src_b == 1'd0) ? rs2_data : imm;
+
+    // 3) result_src : 0 = ALU, 1 = memory, 2 = PC + 4
+    assign result = alu_result;
+
+endmodule
