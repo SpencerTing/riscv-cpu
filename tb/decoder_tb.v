@@ -19,7 +19,6 @@ module decoder_tb;
 
     integer errors = 0;
 
-    // Order of expected values = same order as the decoder table columns
     task check(input [31:0] i,
                input e_rw, input [1:0] e_sa, input e_sb, input [3:0] e_op,
                input [2:0] e_imm, input e_mw, input [1:0] e_rs,
@@ -40,7 +39,7 @@ module decoder_tb;
     endtask
 
     initial begin
-        //            instr         rw sa sb  alu_op  imm mw rs br j jalr
+        //       instr       rw sa sb  alu_op  imm mw rs br j jalr
 
         // ---------- R-type: alu_op = {instr[30], funct3} ----------
         check(32'h002081B3,  1, 0, 0, 4'b0000, 0, 0, 0, 0, 0, 0); // add  x3, x1, x2

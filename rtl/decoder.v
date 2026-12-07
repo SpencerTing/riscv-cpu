@@ -27,7 +27,7 @@ module decoder (
     localparam OP_AUIPC  = 7'b0010111;
 
     always @(*) begin
-        // Safe defaults: an unknown instruction writes nothing and doesn't jump
+        
         reg_write = 1'b0; alu_src_a = 2'd0; alu_src_b = 1'b0; alu_op = 4'd0; imm_sel = 3'd0;
         mem_write = 1'b0; result_src = 2'd0; branch = 1'b0; jump = 1'b0; jalr = 1'b0;
 
@@ -64,7 +64,7 @@ module decoder (
                           (funct3[2:1] == 2'b10) ? 4'b0010 :   // blt/bge   → SLT
                                                    4'b0011;    // bltu/bgeu → SLTU
                 imm_sel = 3'd2;                   // B-type
-                branch  = 1'b1;                   // jump only if condition holds  // FIXED: removed jump = 1
+                branch  = 1'b1;                   // jump only if condition holds  
             end
 
             OP_JAL: begin
@@ -100,7 +100,7 @@ module decoder (
                 imm_sel   = 3'd3;                 // U-type
             end
 
-            default: ;                            // unknown opcode → keep safe defaults
+            default: ;                            // unknow opcode
         endcase
     end
 
