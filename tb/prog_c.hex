@@ -1,0 +1,11 @@
+00000093 // 00: addi x1, x0, 0     sum = 0
+00500113 // 04: addi x2, x0, 5     i = 5
+002080B3 // 08: add  x1, x1, x2    sum += i      ← loop start
+FFF10113 // 0C: addi x2, x2, -1    i--
+FE011CE3 // 10: bne  x2, x0, -8    if i != 0, go to 0x08
+008001EF // 14: jal  x3, +8        jump to 0x1C, x3 = 0x18
+06300213 // 18: addi x4, x0, 99    SKIPPED (should never run)
+024002E7 // 1C: jalr x5, 36(x0)    jump to 0x24, x5 = 0x20
+04D00313 // 20: addi x6, x0, 77    SKIPPED
+00100393 // 24: addi x7, x0, 1     landed here
+0000006F // 28: jal  x0, 0         halt: jump to itself forever

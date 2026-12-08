@@ -1,13 +1,13 @@
 `default_nettype none
 
-module cpu (
-    input clk,
-    input reset
+module cpu #(parameter PROG = "tb/prog_a.hex") (
+    input wire clk,
+    input wire reset
 );
     // Block 1: PC
     reg [31:0] pc;
     wire [31:0] pc_plus4 = pc + 4;
-    wire [31:0] pc_next = pc_plus4;
+    wire [31:0] pc_next;
 
     always @(posedge clk) begin
         if(reset)
@@ -17,7 +17,7 @@ module cpu (
 
     // Block 2: Instruction Memory
     wire [31:0] instr;
-    imem #(.INIT_FILE("tb/prog_b.hex")) imem_inst (.instr_addr(pc), .instr(instr));
+    imem #(.INIT_FILE(PROG)) imem_inst (.instr_addr(pc), .instr(instr));
 
     // Block 3: Control Decoder
     wire reg_write;
@@ -65,6 +65,15 @@ module cpu (
 
     // 3) result_src : 0 = ALU, 1 = memory, 2 = PC + 4
     assign result = (result_src == 2'd0) ? alu_result : ((result_src == 2'd1) ? mem_data : pc_plus4);
+
+    // ALU is occupied during a branch, hence the target needs its own adder.
+    wire [31:0] pc_target = pc + imm; 
+
+    wire invert = instr[14] ^ instr[12];
+    wire branch_taken = alu_zero ^ invert;
+
+    assign pc_next = (jalr) ? {alu_result[31:1], 1'b0} : 
+                     ( (jump || (branch && branch_taken)) ? pc_target : pc_plus4); 
 
 
 
