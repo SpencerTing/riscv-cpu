@@ -8,16 +8,16 @@ module alu (
 
     always @(*) begin
         case (alu_op)
-            4'b0000: result = a + b;
-            4'b1000: result = a - b;
-            4'b0001: result = a << b[4:0];
-            4'b0010: result = $signed(a) < $signed(b) ? 1 : 0;
-            4'b0011: result = a < b ? 1 : 0;
-            4'b0100: result = a ^ b;
-            4'b0101: result = a >> b[4:0];
-            4'b1101: result = $signed(a) >>> b[4:0]; // arithmetic right shift
-            4'b0110: result = a | b;
-            4'b0111: result = a & b;
+            4'b0000: result = a + b; // ADD - Addition
+            4'b1000: result = a - b; // SUB - Subtraction
+            4'b0001: result = a << b[4:0]; // SLL - Shift Left Logical
+            4'b0010: result = $signed(a) < $signed(b) ? 1 : 0; // SLT - Signed Comparison
+            4'b0011: result = a < b ? 1 : 0; // SLTU - Unsigned Comparison
+            4'b0100: result = a ^ b; // XOR - Exclusive-OR
+            4'b0101: result = a >> b[4:0]; // SRL - Shift Right Logical
+            4'b1101: result = $signed(a) >>> b[4:0]; // SRA - Shift Right Arithmetic
+            4'b0110: result = a | b; // OR
+            4'b0111: result = a & b; // AND
             default: result = 32'd0;
         endcase
     end
