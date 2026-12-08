@@ -1,12 +1,13 @@
+`default_nettype none
+
 module cpu (
     input clk,
     input reset
 );
     // Block 1: PC
     reg [31:0] pc;
-    wire [31:0] pc_next;
-
-    assign pc_next = pc + 4;
+    wire [31:0] pc_plus4 = pc + 4;
+    wire [31:0] pc_next = pc_plus4;
 
     always @(posedge clk) begin
         if(reset)
@@ -16,7 +17,7 @@ module cpu (
 
     // Block 2: Instruction Memory
     wire [31:0] instr;
-    imem #(.INIT_FILE("tb/prog_a.hex")) imem_inst (.instr_addr(pc), .instr(instr));
+    imem #(.INIT_FILE("tb/prog_b.hex")) imem_inst (.instr_addr(pc), .instr(instr));
 
     // Block 3: Control Decoder
     wire reg_write;
@@ -51,6 +52,10 @@ module cpu (
     wire alu_zero;
     alu alu_inst (.a(alu_a), .b(alu_b), .alu_op(alu_op), .result(alu_result), .zero(alu_zero));
 
+    // Data Memory
+    wire [31:0] mem_data;
+    dmem dmem_inst (.clk(clk), .mem_write(mem_write & ~reset), .data_addr(alu_result), .write_data(rs2_data), .read_data(mem_data));
+
     // Muxes
     // 1) alu_src_a : 0 = rs1, 1 = PC, 2 = zero
     assign alu_a = (alu_src_a == 2'd0) ? rs1_data : ( (alu_src_a == 2'd1) ? pc : 32'd0);
@@ -59,6 +64,10 @@ module cpu (
     assign alu_b = (alu_src_b == 1'd0) ? rs2_data : imm;
 
     // 3) result_src : 0 = ALU, 1 = memory, 2 = PC + 4
-    assign result = alu_result;
+    assign result = (result_src == 2'd0) ? alu_result : ((result_src == 2'd1) ? mem_data : pc_plus4);
+
+
 
 endmodule
+
+`default_nettype wire
