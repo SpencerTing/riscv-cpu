@@ -15,18 +15,35 @@ The goal of this project is to understand processor design end to end: from the 
 
 ## Architecture
 
+```text
+                                  +------------------------- write-back: rd_data ------------------------------+
+            +----------+          |                                                                            |
+            | decoder  |          |                                                                            |
+            +----------+          |                                                                            |
+                 ^                v                                                                            |
+                 |          +----------+  rs1   +-----------+ a     +-------+                                  |
+                 |          |          |------->| alu_src_a |------>|       |                                  |
+                 |          |          |        +-----------+       |       |                   +------------+ |
++------+    +----------+    |          |                            |       |  alu_result       | result_src | |
+|  PC  |--->|   imem   |--->| reg file |                            |  ALU  |------------------>|    mux     |-+
++------+    +----------+    |          |                            |       |                   |            |
+   ^              |         |          |  rs2   +-----------+ b     |       |                   +------------+
+   |              |         |          |------->| alu_src_b |------>|       |                       ^    ^
+   |              |         +----------+        +-----------+       +-------+                       |    |
+   |              |                                   ^                 |                           |    |
+   |              |                                   |                 | addr                      |    |
+   |              |                                   |                 v                           |    |
+   |              |         +----------+    imm       |           +--------------------+ mem_data   |    |
+   |              +-------->|  immgen  |--------------+           |        dmem        |------------+    |
+   |                        +----------+                          +--------------------+                 |
+   |                                                                                            +------------+
+   |                                                                                            |   PC + 4   |
+   |                                                                                            +------------+
+   |                                                                                                   |
+   +-------------------------- pc_next = PC+4  (PC+imm on taken branch / jal, ALU result on jalr) -----+
 ```
-        ┌────────────────────── next PC (PC+4 / PC+imm / rs1+imm) ◄─────────────────────┐
-        ▼                                                                                │
-      ┌────┐    ┌────────┐   ┌──────────┐   ┌─────┐   ┌──────┐   ┌────────┐   ┌──────┐   │
-      │ PC │ ─► │  imem  │ ─►│ reg file │ ─►│ mux │ ─►│ ALU  │ ─►│  dmem  │ ─►│ mux  │ ──┘
-      └────┘    └────────┘   └──────────┘   └─────┘   └──────┘   └────────┘   └──────┘
-                     │            ▲            ▲                                  │
-                     ▼            │         ┌──────┐                              │
-                 ┌─────────┐      │         │immgen│                              │
-                 │ decoder │      └──────────── write-back ◄──────────────────────┘
-                 └─────────┘
-```
+
+The decoder reads the instruction's opcode, funct3 and funct7 and drives every mux (`alu_src_a`, `alu_src_b`, `result_src`), the ALU operation and the register/memory write enables. `alu_src_a` can also select the PC (for `auipc`) or zero (for `lui`); `dmem` stores `rs2_data` on `sw`. Every instruction uses this same datapath — only the decoder's control signals change.
 
 | Module | File | Description |
 |---|---|---|
