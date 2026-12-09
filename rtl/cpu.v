@@ -52,9 +52,12 @@ module cpu #(parameter PROG = "tb/prog_a.hex") (
     wire alu_zero;
     alu alu_inst (.a(alu_a), .b(alu_b), .alu_op(alu_op), .result(alu_result), .zero(alu_zero));
 
-    // Data Memory
+    // Data Memory & Memory Mapped I/O
     wire [31:0] mem_data;
-    dmem dmem_inst (.clk(clk), .mem_we(mem_write & ~reset), .data_addr(alu_result), .write_data(rs2_data), .read_data(mem_data));
+    wire is_io = (alu_result[31:28] == 4'h1);
+    dmem dmem_inst (.clk(clk), .mem_we(mem_write & ~is_io & ~reset), .data_addr(alu_result), .write_data(rs2_data), .read_data(mem_data));
+
+    console console_inst (.clk(clk), .console_we(mem_write & is_io & ~reset), .addr(alu_result), .console_data(rs2_data));
 
     // Muxes
     // 1) alu_src_a : 0 = rs1, 1 = PC, 2 = zero

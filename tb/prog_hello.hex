@@ -1,0 +1,10 @@
+100000B7 // lui  x1, 0x10000      x1 = 0x10000000 (console address)
+04800113 // addi x2, x0, 'H'      0x48
+0020A023 // sw   x2, 0(x1)        print 'H'
+06900113 // addi x2, x0, 'i'      0x69
+0020A023 // sw   x2, 0(x1)        print 'i'
+00A00113 // addi x2, x0, '\n'     0x0A
+0020A023 // sw   x2, 0(x1)        print newline
+00000113 // addi x2, x0, 0
+0020A223 // sw   x2, 4(x1)        exit
+0000006F // jal  x0, 0            (halt, in case exit fails)
