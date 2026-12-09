@@ -4,20 +4,20 @@ module mem_tb;
     wire [31:0] instr;
 
     reg clk = 0; always #5 clk = ~clk;
-    reg mem_write;
+    reg dmem_write;
     reg [31:0] data_addr;
     reg [31:0] write_data;
     wire [31:0] read_data;
 
     imem imem_dut (.instr_addr(instr_addr), .instr(instr));
-    dmem dmem_dut (.clk(clk), .mem_we(mem_write), .data_addr(data_addr), .write_data(write_data), .read_data(read_data));
+    dmem dmem_dut (.clk(clk), .dmem_we(dmem_write), .data_addr(data_addr), .write_data(write_data), .read_data(read_data));
 
     task write (input [31:0] write_addr, input [31:0] test_write_data);
         begin
-            mem_write = 1; data_addr = write_addr; write_data = test_write_data;
+            dmem_write = 1; data_addr = write_addr; write_data = test_write_data;
             @(posedge clk); // Wait for the Next Clock Edge for the Writing to Happen
             #1; // Delay for Writing to Settle Before Setting mem_write back to 0
-            mem_write = 0;
+            dmem_write = 0;
         end
     endtask
 

@@ -2,3 +2,4 @@
 *.vvp
 a.out
 .DS_Store
+build/

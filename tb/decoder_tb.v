@@ -6,7 +6,7 @@ module decoder_tb;
     wire        alu_src_b;   // 0 = rs2, 1 = imm
     wire [3:0]  alu_op;
     wire [2:0]  imm_sel;     // 0 = I, 1 = S, 2 = B, 3 = U, 4 = J
-    wire        mem_write;
+    wire        dmem_write;
     wire [1:0]  result_src;  // 0 = ALU, 1 = memory, 2 = PC + 4
     wire        branch;
     wire        jump;
@@ -14,7 +14,7 @@ module decoder_tb;
 
     decoder dut (.instr(instr), .reg_write(reg_write), .alu_src_a(alu_src_a),
                  .alu_src_b(alu_src_b), .alu_op(alu_op), .imm_sel(imm_sel),
-                 .mem_write(mem_write), .result_src(result_src),
+                 .dmem_write(dmem_write), .result_src(result_src),
                  .branch(branch), .jump(jump), .jalr(jalr));
 
     integer errors = 0;
@@ -26,11 +26,11 @@ module decoder_tb;
         begin
             instr = i;
             #1;
-            if ({reg_write, alu_src_a, alu_src_b, alu_op, imm_sel, mem_write, result_src, branch, jump, jalr}
+            if ({reg_write, alu_src_a, alu_src_b, alu_op, imm_sel, dmem_write, result_src, branch, jump, jalr}
                 !== {e_rw, e_sa, e_sb, e_op, e_imm, e_mw, e_rs, e_br, e_j, e_jalr}) begin
                 $display("FAIL instr=%h", i);
                 $display("  got: rw=%b sa=%0d sb=%b op=%b imm=%0d mw=%b rs=%0d br=%b j=%b jalr=%b",
-                         reg_write, alu_src_a, alu_src_b, alu_op, imm_sel, mem_write, result_src, branch, jump, jalr);
+                         reg_write, alu_src_a, alu_src_b, alu_op, imm_sel, dmem_write, result_src, branch, jump, jalr);
                 $display("  exp: rw=%b sa=%0d sb=%b op=%b imm=%0d mw=%b rs=%0d br=%b j=%b jalr=%b",
                          e_rw, e_sa, e_sb, e_op, e_imm, e_mw, e_rs, e_br, e_j, e_jalr);
                 errors = errors + 1;

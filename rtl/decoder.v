@@ -5,7 +5,7 @@ module decoder (
     output reg alu_src_b,         // 0 = rs2, 1 = imm
     output reg [3:0] alu_op,
     output reg [2:0] imm_sel,     // 0 = I, 1 = S, 2 = B, 3 = U, 4 = J
-    output reg mem_write,
+    output reg dmem_write,
     output reg [1:0] result_src,  // 0 = ALU, 1 = memory, 2 = PC + 4
     output reg branch,
     output reg jump,
@@ -29,7 +29,7 @@ module decoder (
     always @(*) begin
         
         reg_write = 1'b0; alu_src_a = 2'd0; alu_src_b = 1'b0; alu_op = 4'd0; imm_sel = 3'd0;
-        mem_write = 1'b0; result_src = 2'd0; branch = 1'b0; jump = 1'b0; jalr = 1'b0;
+        dmem_write = 1'b0; result_src = 2'd0; branch = 1'b0; jump = 1'b0; jalr = 1'b0;
 
         case (opcode)
             OP_R: begin
@@ -56,7 +56,7 @@ module decoder (
                 alu_src_b = 1'b1;                 // b = offset
                 alu_op    = 4'b0000;              // ADD → address
                 imm_sel   = 3'd1;                 // S-type
-                mem_write = 1'b1;                 // memory[rs1 + imm] = rs2
+                dmem_write = 1'b1;                 // memory[rs1 + imm] = rs2
             end
 
             OP_BRANCH: begin
