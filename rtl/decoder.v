@@ -48,8 +48,8 @@ module decoder (
                 reg_write  = 1'b1;                // rd = memory[rs1 + imm]
                 alu_src_b  = 1'b1;                // b = offset
                 alu_op     = 4'b0000;             // ADD → address
-                imm_sel    = 3'd0;                // I-type          // FIXED width
-                result_src = 2'd1;                // write back memory data  // FIXED width
+                imm_sel    = 3'd0;                // I-type         
+                result_src = 2'd1;                // write back memory data  
             end
 
             OP_STORE: begin
@@ -100,7 +100,7 @@ module decoder (
                 imm_sel   = 3'd3;                 // U-type
             end
 
-            default: ;                            // unknow opcode
+            default: ;                            // unknown opcode
         endcase
     end
 
