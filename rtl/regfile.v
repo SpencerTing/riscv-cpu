@@ -1,6 +1,6 @@
 module regfile (
     input clk,
-    input we,
+    input reg_we,
     input [4:0] rs1,
     input [4:0] rs2,
     input [4:0] rd,
@@ -15,7 +15,7 @@ module regfile (
     // preventing combinational loops and allowing the ALU result to settle before being stored.
     // The critical path (register file read → ALU → write data) must complete within one clock period to avoid setup-time violations.
     always @(posedge clk) begin
-        if(we && rd != 5'd0) begin
+        if(reg_we && rd != 5'd0) begin
             regs[rd] <= rd_data;
         end
     end

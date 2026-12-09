@@ -39,9 +39,9 @@ module cpu #(parameter PROG = "tb/prog_a.hex") (
     wire [31:0] result;
     wire [31:0] rs1_data;
     wire [31:0] rs2_data;
-    regfile regfile_inst (.clk(clk), .we(reg_write & ~reset), .rs1(instr[19:15]), .rs2(instr[24:20]), 
+    regfile regfile_inst (.clk(clk), .reg_we(reg_write & ~reset), .rs1(instr[19:15]), .rs2(instr[24:20]), 
                 .rd(instr[11:7]), .rd_data(result), .rs1_data(rs1_data), .rs2_data(rs2_data));
-    // N.T we = reg_write & ~reset to avoid CPU from repeatedly executing the first instruction (stored on pc = 0) when the cpu is in reset
+    // N.T reg_we = reg_write & ~reset to avoid CPU from repeatedly executing the first instruction (stored on pc = 0) when the cpu is in reset
 
     wire [31:0] imm;
     immgen immgen_inst (.instr(instr), .imm_sel(imm_sel), .imm(imm));
@@ -54,7 +54,7 @@ module cpu #(parameter PROG = "tb/prog_a.hex") (
 
     // Data Memory
     wire [31:0] mem_data;
-    dmem dmem_inst (.clk(clk), .mem_write(mem_write & ~reset), .data_addr(alu_result), .write_data(rs2_data), .read_data(mem_data));
+    dmem dmem_inst (.clk(clk), .mem_we(mem_write & ~reset), .data_addr(alu_result), .write_data(rs2_data), .read_data(mem_data));
 
     // Muxes
     // 1) alu_src_a : 0 = rs1, 1 = PC, 2 = zero

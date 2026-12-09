@@ -3,22 +3,22 @@ module regfile_tb;
     reg clk = 0;
     always #5 clk = ~clk;
 
-    reg we;
+    reg reg_write;
     reg [4:0] rs1, rs2, rd;
     reg [31:0] rd_data;
     wire [31:0] rs1_data, rs2_data;
 
-    regfile dut (.clk(clk), .we(we), .rs1(rs1), .rs2(rs2), .rd(rd), 
+    regfile dut (.clk(clk), .reg_we(reg_write), .rs1(rs1), .rs2(rs2), .rd(rd), 
                     .rd_data(rd_data), .rs1_data(rs1_data), .rs2_data(rs2_data));
 
     task write(input [4:0] waddr, input [31:0] data);
         begin
             rd = waddr;   // to-be-written register address
             rd_data = data;   // written value
-            we = 1;   // enable writing
+            reg_write = 1;   // enable writing
             @(posedge clk);   // wait for the rising edge, which is when the write happens
             #1;               // step just past the edge
-            we = 0;   // disable writing again
+            reg_write = 0;   // disable writing again
         end
     endtask
 
@@ -50,7 +50,7 @@ module regfile_tb;
         write(1, 10);
         check_read(0, 1, 0, 10);
 
-        we = 0; rd = 1; rd_data = 99;
+        reg_write = 0; rd = 1; rd_data = 99;
         @(posedge clk); #1;
         check_read(0, 1, 0, 10);
 
