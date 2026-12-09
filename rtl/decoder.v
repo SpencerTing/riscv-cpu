@@ -4,7 +4,7 @@ module decoder (
     output reg [1:0] alu_src_a,   // 0 = rs1, 1 = PC, 2 = zero
     output reg alu_src_b,         // 0 = rs2, 1 = imm
     output reg [3:0] alu_op,
-    output reg [2:0] imm_sel,     // 0 = I, 1 = S, 2 = B, 3 = U, 4 = J
+    output reg [2:0] imm_sel,     // 0 = I, 1 = S, 2 = SB, 3 = U, 4 = UJ
     output reg dmem_write,
     output reg [1:0] result_src,  // 0 = ALU, 1 = memory, 2 = PC + 4
     output reg branch,
@@ -63,13 +63,13 @@ module decoder (
                 alu_op  = (funct3[2:1] == 2'b00) ? 4'b1000 :   // beq/bne   → SUB
                           (funct3[2:1] == 2'b10) ? 4'b0010 :   // blt/bge   → SLT
                                                    4'b0011;    // bltu/bgeu → SLTU
-                imm_sel = 3'd2;                   // B-type
+                imm_sel = 3'd2;                   // SB-type
                 branch  = 1'b1;                   // jump only if condition holds  
             end
 
             OP_JAL: begin
                 reg_write  = 1'b1;                // rd = PC + 4 (return address)
-                imm_sel    = 3'd4;                // J-type
+                imm_sel    = 3'd4;                // UJ-type
                 result_src = 2'd2;                // write back PC + 4
                 jump       = 1'b1;                // next PC = PC + imm (separate adder, ALU unused)
             end

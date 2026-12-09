@@ -22,7 +22,7 @@ module immgen_tb;
     endtask
 
     initial begin
-        // imm_sel: 0 = I-type, 1 = S-type, 2 = B-type, 3 = U-type, 4 = J-type
+        // imm_sel: 0 = I-type, 1 = S-type, 2 = SB-type, 3 = U-type, 4 = UJ-type
 
         // ---------- I-type ----------
         check(32'h00500093, 3'd0, 32'h00000005);  // addi x1, x0, 5
@@ -36,7 +36,7 @@ module immgen_tb;
         check(32'hFE512E23, 3'd1, 32'hFFFFFFFC);  // sw x5, -4(x2)      → negative offset
         check(32'h125121A3, 3'd1, 32'h00000123);  // sw x5, 0x123(x2)   → both halves non-zero
 
-        // ---------- B-type (bit 0 always 0) ----------
+        // ---------- SB-type (bit 0 always 0) ----------
         check(32'h00208463, 3'd2, 32'h00000008);  // beq x1, x2, +8     → forward branch
         check(32'hFE208CE3, 3'd2, 32'hFFFFFFF8);  // beq x1, x2, -8     → backward branch (loop)
         check(32'h000000E3, 3'd2, 32'h00000800);  // beq x0, x0, +2048  → only imm[11] set (lives in inst[7])
@@ -45,7 +45,7 @@ module immgen_tb;
         check(32'h123450B7, 3'd3, 32'h12345000);  // lui x1, 0x12345
         check(32'hFFFFF0B7, 3'd3, 32'hFFFFF000);  // lui x1, 0xFFFFF
 
-        // ---------- J-type (bit 0 always 0) ----------
+        // ---------- UJ-type (bit 0 always 0) ----------
         check(32'h008000EF, 3'd4, 32'h00000008);  // jal x1, +8
         check(32'hFFDFF0EF, 3'd4, 32'hFFFFFFFC);  // jal x1, -4         → backward jump
         check(32'h0010006F, 3'd4, 32'h00000800);  // jal x0, +2048      → only imm[11] set (lives in inst[20])

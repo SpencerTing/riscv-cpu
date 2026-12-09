@@ -8,7 +8,7 @@ The goal of this project is to understand processor design end to end: from the 
 
 - ✅ Single-cycle CPU complete — runs loops, branches, loads/stores and function-call jumps
 - ✅ 31 of 40 RV32I instructions supported
-- ⬜ Memory-mapped I/O (console output)
+- ✅ Memory-mapped I/O — the CPU prints to the console and ends its own simulation
 - ⬜ Synthesis + static timing analysis (Yosys / OpenROAD, SKY130)
 - ⬜ 5-stage pipeline with forwarding and hazard handling
 - ⬜ Running compiled C programs and the official riscv-tests
@@ -49,11 +49,25 @@ The decoder reads the instruction's opcode, funct3 and funct7 and drives every m
 |---|---|---|
 | ALU | `rtl/alu.v` | 10 operations: ADD, SUB, SLL, SLT, SLTU, XOR, SRL, SRA, OR, AND |
 | Register file | `rtl/regfile.v` | 32 × 32-bit, 2 combinational read ports, 1 clocked write port, x0 hardwired to 0 |
-| Immediate generator | `rtl/immgen.v` | Rebuilds sign-extended 32-bit immediates for I/S/B/U/J formats |
+| Immediate generator | `rtl/immgen.v` | Rebuilds sign-extended 32-bit immediates for I/S/SB/U/UJ formats |
 | Control decoder | `rtl/decoder.v` | Decodes opcode/funct3/funct7 into all datapath control signals |
+| Core | `rtl/core.v` | PC, next-PC logic, branch condition, datapath muxes; talks to memory through an instruction port and a data bus |
 | Instruction memory | `rtl/imem.v` | 4 KB, read-only, loaded from a hex file with `$readmemh` |
 | Data memory | `rtl/dmem.v` | 4 KB, byte-addressed, word-aligned, combinational read / clocked write |
-| CPU top level | `rtl/cpu.v` | PC, next-PC logic, branch condition, datapath muxes and wiring |
+| Console | `rtl/console.v` | Simulation-only I/O device: prints characters and ends the simulation |
+| Top level | `rtl/cpu.v` | Connects the core to the memories and console, with the bus address decode |
+
+The core contains all of the processor's logic and no memory, so it can be synthesized on its own; memories and devices sit outside it, as SRAM blocks and peripherals would on a real chip.
+
+### Memory map
+
+| Address | Device | Access |
+|---|---|---|
+| `0x0000_0000` – `0x0000_0FFF` | Data memory (4 KB) | load / store |
+| `0x1000_0000` | Console | store a byte → printed as a character |
+| `0x1000_0004` | Simulation exit | any store ends the simulation |
+
+The top level decodes `bus_addr[31:28]`: `0x1` selects the I/O devices, anything else selects data memory. Writes to I/O addresses are blocked from reaching data memory, which only decodes address bits `[11:2]` and would otherwise alias them onto its first words.
 
 ## Supported instructions
 
@@ -99,15 +113,26 @@ branch_taken = alu_zero ^ (funct3[2] ^ funct3[0]);
 Requires [Icarus Verilog](https://github.com/steveicarus/iverilog) (`brew install icarus-verilog` on macOS). Run from the repository root.
 
 ```bash
-# Unit tests
-iverilog -o alu.vvp     rtl/alu.v     tb/alu_tb.v     && vvp alu.vvp
-iverilog -o regfile.vvp rtl/regfile.v tb/regfile_tb.v && vvp regfile.vvp
-iverilog -o immgen.vvp  rtl/immgen.v  tb/immgen_tb.v  && vvp immgen.vvp
-iverilog -o decoder.vvp rtl/decoder.v tb/decoder_tb.v && vvp decoder.vvp
-iverilog -o mem.vvp     rtl/imem.v rtl/dmem.v tb/mem_tb.v && vvp mem.vvp
+./run_tests.sh
+```
 
-# Full CPU running a program
-iverilog -o cpu.vvp rtl/*.v tb/cpu_tb.v && vvp cpu.vvp
+```
+PASS  alu
+PASS  regfile
+PASS  immgen
+PASS  decoder
+PASS  mem
+PASS  cpu
+PASS  hello
+
+ALL TESTBENCHES PASSED
+```
+
+The script compiles and runs every testbench: unit tests for each module, then two system tests where the full CPU runs a program. To run a single test by hand:
+
+```bash
+iverilog -o alu.vvp rtl/alu.v tb/alu_tb.v && vvp alu.vvp      # one module
+iverilog -o cpu.vvp rtl/*.v tb/cpu_tb.v && vvp cpu.vvp        # full CPU
 ```
 
 Every testbench is self-checking and prints `ALL TESTS PASSED` or a list of failures.
@@ -126,10 +151,12 @@ pc=00000028 instr=0000006f                            ← halt
 ALL TESTS PASSED
 ```
 
+The hello test (`tb/prog_hello.hex`) exercises memory-mapped I/O: it stores `'H'`, `'i'` and `'\n'` to the console address, then stores to the exit address, so the program prints `Hi` and ends the simulation itself.
+
 ## Repository layout
 
 ```
-rtl/   design files (synthesizable Verilog)
-tb/    testbenches and test programs (.hex)
-docs/  notes and diagrams
+rtl/           design files (all synthesizable except console.v, a simulation model)
+tb/            testbenches and test programs (.hex)
+run_tests.sh   regression script: runs every testbench
 ```

@@ -5,7 +5,7 @@ module decoder_tb;
     wire [1:0]  alu_src_a;   // 0 = rs1, 1 = PC, 2 = zero
     wire        alu_src_b;   // 0 = rs2, 1 = imm
     wire [3:0]  alu_op;
-    wire [2:0]  imm_sel;     // 0 = I, 1 = S, 2 = B, 3 = U, 4 = J
+    wire [2:0]  imm_sel;     // 0 = I, 1 = S, 2 = SB, 3 = U, 4 = UJ
     wire        dmem_write;
     wire [1:0]  result_src;  // 0 = ALU, 1 = memory, 2 = PC + 4
     wire        branch;

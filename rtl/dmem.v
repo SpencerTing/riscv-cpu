@@ -10,7 +10,7 @@ module dmem #(parameter DEPTH = 1024)(
     // Read Data
     assign read_data = data_mem[data_addr[11:2]];
 
-    // Write Data, On the Clock Edge and when mem_we = 1
+    // Write Data, On the Clock Edge and when dmem_we = 1
     always @(posedge clk) begin
         if(dmem_we)
             data_mem[data_addr[11:2]] <= write_data;

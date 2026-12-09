@@ -20,8 +20,8 @@ module regfile (
         end
     end
 
-    assign rs1_data = (rs1 == 5'd0) ? 0 : regs[rs1];
-    assign rs2_data = (rs2 == 5'd0) ? 0 : regs[rs2];
+    assign rs1_data = (rs1 == 5'd0) ? 32'd0 : regs[rs1];
+    assign rs2_data = (rs2 == 5'd0) ? 32'd0 : regs[rs2];
 
 
 endmodule

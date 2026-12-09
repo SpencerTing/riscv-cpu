@@ -16,7 +16,7 @@ module mem_tb;
         begin
             dmem_write = 1; data_addr = write_addr; write_data = test_write_data;
             @(posedge clk); // Wait for the Next Clock Edge for the Writing to Happen
-            #1; // Delay for Writing to Settle Before Setting mem_write back to 0
+            #1; // Delay for Writing to Settle Before Setting dmem_write back to 0
             dmem_write = 0;
         end
     endtask
@@ -25,7 +25,7 @@ module mem_tb;
     task check_instr (input [31:0] test_instr_addr,  input [31:0] exp_instr);
         begin
             instr_addr = test_instr_addr;
-            #1; // Delay for Combinational to Setlle Down
+            #1; // Delay for Combinational to Settle Down
 
             if(instr !== exp_instr) begin
                 $display("FAIL instr: addr=%h -> got %h, expected %h", instr_addr, instr, exp_instr);
