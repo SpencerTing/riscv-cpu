@@ -1,0 +1,743 @@
+\documentclass[11pt]{article}
+
+% ---------- Packages ----------
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{hyperref}
+\usepackage{bytefield}
+
+% ---------- Layout ----------
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+% ---------- Code Style ----------
+\definecolor{CodeBg}{RGB}{248,248,248}
+\definecolor{CodeKw}{RGB}{0,0,170}
+\definecolor{CodeCm}{RGB}{110,110,110}
+\definecolor{CodeStr}{RGB}{160,40,40}
+
+\lstdefinestyle{VerilogStyle}{
+  language=Verilog,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{CodeKw}\bfseries,
+  commentstyle=\color{CodeCm}\itshape,
+  stringstyle=\color{CodeStr},
+  backgroundcolor=\color{CodeBg},
+  frame=single,
+  rulecolor=\color{black!20},
+  breaklines=true,
+  basewidth=0.5em,
+  keepspaces=true,
+  showstringspaces=false,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  morekeywords={localparam}
+}
+\lstset{style=VerilogStyle}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+\hypersetup{colorlinks=true, linkcolor=blue!60!black}
+
+\title{Single Cycle CPU}
+\author{Spencer Ting}
+\date{\today}
+
+% ======================================================================
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ======================================================================
+\section{Program Counter (PC)}
+
+The PC is a 32-bit \textbf{register} holding the \textbf{byte address} of the
+instruction being executed. It updates on every rising clock edge.
+
+\begin{lstlisting}
+reg  [31:0] pc;
+wire [31:0] pc_plus4 = pc + 4;
+wire [31:0] pc_next;
+
+always @(posedge clk) begin
+    if (reset) pc <= 32'd0;
+    else       pc <= pc_next;
+end
+\end{lstlisting}
+
+\begin{itemize}
+  \item \textbf{Synchronous Reset:} While \code{reset} is high, the PC is held at
+        \code{0x0000\_0000}, so execution starts from the first instruction.
+  \item \textbf{Byte Addressing:} Each instruction is 4 bytes, so sequential flow
+        is \code{pc + 4} (0x0, 0x4, 0x8, \dots).
+  \item \textbf{Reset Write Protection:} During reset the PC sits at 0 and the first
+        instruction is decoded over and over. To stop it changing registers or memory
+        before the CPU starts, every write enable is gated with \code{\textasciitilde reset}:
+\end{itemize}
+
+\begin{lstlisting}
+regfile regfile_inst (.reg_we(reg_write & ~reset), ...);
+dmem    dmem_inst    (.mem_we(mem_write & ~is_io & ~reset), ...);
+\end{lstlisting}
+
+% ----------------------------------------------------------------------
+\subsection{Next PC Selection}
+
+\begin{lstlisting}
+wire [31:0] pc_target = pc + imm;  // ALU is occupied during a branch, so the target needs its own adder
+
+wire invert       = instr[14] ^ instr[12];
+wire branch_taken = alu_zero ^ invert;
+
+assign pc_next = (jalr) ? {alu_result[31:1], 1'b0} :
+                 ((jump || (branch && branch_taken)) ? pc_target : pc_plus4);
+\end{lstlisting}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l l L}
+\toprule
+\textbf{Condition} & \textbf{Next PC} & \textbf{Why} \\
+\midrule
+JALR & \code{\{alu\_result[31:1], 1'b0\}} &
+  Target is \code{rs1 + imm} computed by the ALU. The spec requires bit 0 to be cleared. \\
+JAL, or a taken branch & \code{pc\_target = pc + imm} &
+  PC-relative jump through a \textbf{dedicated adder}, because during a branch the ALU
+  is busy comparing rs1 and rs2. \\
+Otherwise & \code{pc\_plus4} & Normal sequential flow. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ----------------------------------------------------------------------
+\subsection{Branch Decision Trick}
+
+The ALU produces one comparison result and a \textbf{zero flag}.
+\code{invert = funct3[2] \textasciicircum{} funct3[0]} flips the sense of the check,
+so all six branches share one piece of logic
+(\code{Taken = zero \textasciicircum{} invert}):
+
+\begin{center}
+\small
+\begin{tabular}{l c c c c c c}
+\toprule
+\textbf{Branch} & \textbf{funct3} & \textbf{ALU Op} & \textbf{Result if True} &
+\textbf{zero} & \textbf{invert} & \textbf{Taken} \\
+\midrule
+BEQ  & 000 & SUB  & 0 (equal) & 1 & 0 & 1 \\
+BNE  & 001 & SUB  & non-zero  & 0 & 1 & 1 \\
+BLT  & 100 & SLT  & 1         & 0 & 1 & 1 \\
+BGE  & 101 & SLT  & 0         & 1 & 0 & 1 \\
+BLTU & 110 & SLTU & 1         & 0 & 1 & 1 \\
+BGEU & 111 & SLTU & 0         & 1 & 0 & 1 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ======================================================================
+\section{Instruction Memory}
+
+\begin{lstlisting}
+module imem #(parameter DEPTH = 1024, parameter INIT_FILE = "tb/test.hex") (
+    input  [31:0] instr_addr,
+    output [31:0] instr
+);
+    reg [31:0] instr_mem [0:DEPTH - 1];
+
+    initial $readmemh(INIT_FILE, instr_mem);
+
+    assign instr = instr_mem[instr_addr[11:2]];
+endmodule
+\end{lstlisting}
+
+% ----------------------------------------------------------------------
+\subsection{Loading the Program}
+
+\begin{itemize}
+  \item \code{\$readmemh} reads the hex file at simulation start. Each line is one
+        32-bit instruction.
+  \item Line 1 goes to \code{instr\_mem[0]}, line 2 to \code{instr\_mem[1]}, and so on.
+  \item \code{DEPTH = 1024} words, so up to \textbf{1024 instructions (4\,KB)}.
+  \item The program file is passed down as a parameter from the top level
+        (\code{cpu \#(.PROG("tb/prog\_a.hex"))}), so different testbenches can load
+        different programs without editing \code{imem.v}.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\subsection{Reading an Instruction}
+
+\begin{itemize}
+  \item \textbf{\code{[11:2]}, Drop the Bottom 2 Bits:} The PC counts bytes but the
+        array is indexed by word, so the PC is divided by 4 (shifted right by 2).
+        Instructions are 4-byte aligned, so \code{pc[1:0]} is always \code{00}.
+  \item \textbf{\code{[11:2]}, Keep 10 Bits:} $2^{10} = 1024$ entries. Higher bits are
+        ignored, so the address space is 0x000 to 0xFFF.
+  \item \textbf{Combinational Read:} \code{instr} changes as soon as \code{pc} changes.
+        No clock is needed.
+\end{itemize}
+
+\begin{center}
+\small
+\begin{tabular}{l c l}
+\toprule
+\textbf{PC} & \textbf{instr\_addr[11:2]} & \textbf{Entry} \\
+\midrule
+0x000 & 0 & \code{instr\_mem[0]} \\
+0x004 & 1 & \code{instr\_mem[1]} \\
+0x008 & 2 & \code{instr\_mem[2]} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ======================================================================
+\section{Control Decoder}
+
+The decoder turns the \textbf{opcode}, \textbf{funct3} and \textbf{instr[30]} into every
+control signal in the datapath.
+
+\begin{lstlisting}
+wire [6:0] opcode  = instr[6:0];
+wire [2:0] funct3  = instr[14:12];
+wire       instr30 = instr[30];
+\end{lstlisting}
+
+% ----------------------------------------------------------------------
+\subsection{Safe Defaults}
+
+\begin{lstlisting}
+reg_write = 1'b0; alu_src_a = 2'd0; alu_src_b = 1'b0; alu_op = 4'd0; imm_sel = 3'd0;
+mem_write = 1'b0; result_src = 2'd0; branch = 1'b0; jump = 1'b0; jalr = 1'b0;
+\end{lstlisting}
+
+Every signal is given a default at the top of the \code{always @(*)} block, and each case
+only overrides what it needs. This:
+\begin{itemize}
+  \item \textbf{avoids inferred latches}, because every output is assigned on every path, and
+  \item makes an \textbf{unknown opcode act as a NOP}, with no register write, no memory
+        write and no jump.
+\end{itemize}
+
+% ----------------------------------------------------------------------
+\subsection{Control Signals}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l c l L}
+\toprule
+\textbf{Signal} & \textbf{Width} & \textbf{Values} & \textbf{Purpose} \\
+\midrule
+\code{reg\_write}  & 1 & 0 / 1 & Register File write enable. Only instructions that produce an \code{rd} value set it. \\
+\code{alu\_src\_a} & 2 & 0 = rs1, 1 = PC, 2 = zero & First ALU operand. PC is used by AUIPC, zero by LUI. \\
+\code{alu\_src\_b} & 1 & 0 = rs2, 1 = imm & Second ALU operand. \\
+\code{alu\_op}     & 4 & see Section~\ref{sec:aluop} & Which ALU operation to perform. \\
+\code{imm\_sel}    & 3 & 0 = I, 1 = S, 2 = B, 3 = U, 4 = J & Tells the Immediate Generator which format to rebuild. \\
+\code{mem\_write}  & 1 & 0 / 1 & Data Memory write enable (stores only). \\
+\code{result\_src} & 2 & 0 = ALU, 1 = Mem, 2 = PC + 4 & What gets written back to \code{rd}. \\
+\code{branch}      & 1 & 0 / 1 & Conditional jump if \code{branch\_taken}. \\
+\code{jump}        & 1 & 0 / 1 & Unconditional jump (JAL, JALR). \\
+\code{jalr}        & 1 & 0 / 1 & Target comes from the ALU (\code{rs1 + imm}) instead of \code{pc + imm}. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The three datapath muxes these signals drive:
+
+\begin{lstlisting}
+assign alu_a  = (alu_src_a == 2'd0) ? rs1_data : ((alu_src_a == 2'd1) ? pc : 32'd0);
+assign alu_b  = (alu_src_b == 1'd0) ? rs2_data : imm;
+assign result = (result_src == 2'd0) ? alu_result : ((result_src == 2'd1) ? mem_data : pc_plus4);
+\end{lstlisting}
+
+% ----------------------------------------------------------------------
+\subsection{ALU Op Encoding: \{instr[30], funct3\}}
+\label{sec:aluop}
+
+The ALU's 4-bit op code is \textbf{taken directly from the instruction bits}, so R-type
+needs no lookup table:
+
+\begin{lstlisting}
+OP_R: alu_op = {instr30, funct3};
+\end{lstlisting}
+
+\begin{center}
+\small
+\begin{tabular}{c l l}
+\toprule
+\textbf{alu\_op} & \textbf{Operation} & \textbf{ALU Code} \\
+\midrule
+0000 & ADD  & \code{a + b} \\
+1000 & SUB  & \code{a - b} \\
+0001 & SLL  & \code{a \textless\textless{} b[4:0]} \\
+0010 & SLT  & \code{\$signed(a) \textless{} \$signed(b) ? 1 : 0} \\
+0011 & SLTU & \code{a \textless{} b ? 1 : 0} \\
+0100 & XOR  & \code{a \textasciicircum{} b} \\
+0101 & SRL  & \code{a \textgreater\textgreater{} b[4:0]} \\
+1101 & SRA  & \code{\$signed(a) \textgreater\textgreater\textgreater{} b[4:0]} \\
+0110 & OR   & \code{a \textbar{} b} \\
+0111 & AND  & \code{a \& b} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{I-Type Caveat:} In I-type instructions, instr[30] belongs to the immediate. Using it
+blindly would turn \code{addi x1, x0, -1024} (imm bit 10 = 1) into a SUB. instr[30] is therefore
+only used for funct3 = 101, where it separates SRLI from SRAI:
+
+\begin{lstlisting}
+OP_I: alu_op = {(funct3 == 3'b101) ? instr30 : 1'b0, funct3};
+\end{lstlisting}
+
+% ----------------------------------------------------------------------
+\subsection{Per-Type Decoding}
+
+\begin{center}
+\footnotesize
+\begin{tabularx}{\linewidth}{l l L L}
+\toprule
+\textbf{Type} & \textbf{Opcode} & \textbf{Key Assignments} & \textbf{Data Flow} \\
+\midrule
+\textbf{R}       & 0110011 & \code{reg\_write=1; alu\_op=\{instr30,funct3\}} & rd = rs1 OP rs2 \\
+\textbf{I (ALU)} & 0010011 & \code{reg\_write=1; alu\_src\_b=1; imm\_sel=I} & rd = rs1 OP imm \\
+\textbf{Load}    & 0000011 & \code{reg\_write=1; alu\_src\_b=1; alu\_op=ADD; result\_src=1} & rd = Mem[rs1 + imm] \\
+\textbf{Store}   & 0100011 & \code{alu\_src\_b=1; alu\_op=ADD; imm\_sel=S; mem\_write=1} & Mem[rs1 + imm] = rs2 \\
+\textbf{Branch}  & 1100011 & \code{alu\_op=SUB/SLT/SLTU; imm\_sel=B; branch=1} & if (cond) PC = PC + imm \\
+\textbf{JAL}     & 1101111 & \code{reg\_write=1; imm\_sel=J; result\_src=2; jump=1} & rd = PC + 4; PC = PC + imm (ALU unused) \\
+\textbf{JALR}    & 1100111 & \code{reg\_write=1; alu\_src\_b=1; alu\_op=ADD; result\_src=2; jump=1; jalr=1} & rd = PC + 4; PC = (rs1 + imm) \& \textasciitilde 1 \\
+\textbf{LUI}     & 0110111 & \code{reg\_write=1; alu\_src\_a=2; alu\_src\_b=1; imm\_sel=U} & rd = 0 + imm \\
+\textbf{AUIPC}   & 0010111 & \code{reg\_write=1; alu\_src\_a=1; alu\_src\_b=1; imm\_sel=U} & rd = PC + imm \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Branch ALU Op Selection:} funct3[2:1] groups the six branches into three ALU operations:
+
+\begin{lstlisting}
+alu_op = (funct3[2:1] == 2'b00) ? 4'b1000 :   // BEQ/BNE   -> SUB
+         (funct3[2:1] == 2'b10) ? 4'b0010 :   // BLT/BGE   -> SLT
+                                  4'b0011;    // BLTU/BGEU -> SLTU
+\end{lstlisting}
+
+funct3[0] (combined with funct3[2] in \code{invert}) then picks between the ``condition true''
+and ``condition false'' variant. See Section 1.2.
+
+% ======================================================================
+% ======================================================================
+\section{Immediate Generator}
+
+% ----------------------------------------------------------------------
+\subsection{What the Immediate Generator Does}
+
+In every instruction type, the immediate is simply a \textbf{signed constant}: a number,
+an address offset, or a jump distance. The types differ in \textbf{where its bits are placed}
+inside the 32-bit instruction.
+
+RISC-V keeps \code{opcode}, \code{rd}, \code{funct3}, \code{rs1} and \code{rs2} at fixed
+positions in every format. The immediate has to fill whatever bits are left over, so in some
+types it ends up split into several pieces. The Immediate Generator does two jobs:
+
+\begin{enumerate}
+  \item \textbf{Gather} the scattered pieces back into the correct bit order.
+  \item \textbf{Sign-Extend} to 32 bits by copying the MSB (\code{instr[31]}) into all upper
+        bits, so the value keeps its signed meaning. For example, the 12-bit value
+        \code{0xFFF} ($-1$) becomes \code{0xFFFF\_FFFF} ($-1$), not \code{0x0000\_0FFF} ($4095$).
+\end{enumerate}
+
+\begin{center}
+\fbox{\parbox{0.92\linewidth}{
+\textbf{Key Idea:} The immediate means the same kind of thing in every type (a signed constant).
+The only real difference is how its bits are scattered within the instruction, which is why a
+dedicated Immediate Generator is needed to put them back together.
+}}
+\end{center}
+
+\begin{lstlisting}
+always @(*) begin
+    case (imm_sel)
+        3'd0: imm = { {21{instr[31]}}, instr[30:25], instr[24:21], instr[20] };                 // I
+        3'd1: imm = { {21{instr[31]}}, instr[30:25], instr[11:8],  instr[7] };                  // S
+        3'd2: imm = { {20{instr[31]}}, instr[7], instr[30:25], instr[11:8], 1'b0 };             // B
+        3'd3: imm = { instr[31], instr[30:20], instr[19:12], 12'd0 };                           // U
+        3'd4: imm = { {12{instr[31]}}, instr[19:12], instr[20], instr[30:25], instr[24:21], 1'b0 }; // J
+        default: imm = 32'd0;
+    endcase
+end
+\end{lstlisting}
+
+In the rebuilt-immediate diagrams below, \code{iN} is short for \code{instr[N]}.
+
+% ----------------------------------------------------------------------
+\subsection{I-Type}
+
+\textbf{Instruction Format}
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,6,7,11,12,14,15,19,20,31} \\
+  \bitbox{12}{imm[11:0]} & \bitbox{5}{rs1} & \bitbox{3}{funct3} &
+  \bitbox{5}{rd} & \bitbox{7}{opcode}
+\end{bytefield}
+\end{center}
+
+\textbf{What the Immediate Represents:} A 12-bit signed constant stored contiguously in
+\code{instr[31:20]}, the slot where R-type keeps \code{funct7} and \code{rs2}. Used as an
+operand (\code{addi x1, x0, 5}), a load offset (\code{lw x2, 8(x1)}) or a JALR offset.
+Shift-immediates (SLLI/SRLI/SRAI) only use imm[4:0].
+
+\textbf{Rebuilt Immediate:} Already in order, so the generator only sign-extends.
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,11,12,31} \\
+  \bitbox{20}{\small sign extension (copies of \code{i31})} & \bitbox{12}{\small \code{instr[31:20]}}
+\end{bytefield}
+\end{center}
+
+\textbf{Range:} $-2048$ to $+2047$.
+
+% ----------------------------------------------------------------------
+\subsection{S-Type}
+
+\textbf{Instruction Format}
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,6,7,11,12,14,15,19,20,24,25,31} \\
+  \bitbox{7}{imm[11:5]} & \bitbox{5}{rs2} & \bitbox{5}{rs1} & \bitbox{3}{funct3} &
+  \bitbox{5}{imm[4:0]} & \bitbox{7}{opcode}
+\end{bytefield}
+\end{center}
+
+\textbf{What the Immediate Represents:} A 12-bit signed \textbf{address offset}, like I-type.
+For \code{sw x2, 8(x1)} it gives Mem[x1 + 8] = x2. Stores have no \code{rd} but do need
+\code{rs2}, so the immediate is split into two pieces around \code{rs2}. This keeps
+\code{rs1} and \code{rs2} in exactly the same positions as R-type.
+
+\textbf{Rebuilt Immediate:} Join the two pieces, then sign-extend.
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,4,5,11,12,31} \\
+  \bitbox{20}{\small sign extension (copies of \code{i31})} &
+  \bitbox{7}{\scriptsize \code{instr[31:25]}} & \bitbox{5}{\scriptsize \code{instr[11:7]}}
+\end{bytefield}
+\end{center}
+
+\textbf{Range:} $-2048$ to $+2047$.
+
+% ----------------------------------------------------------------------
+\subsection{B-Type}
+
+\textbf{Instruction Format}
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,6,7,8,11,12,14,15,19,20,24,25,30,31} \\
+  \bitbox{1}{\tiny 12} & \bitbox{6}{\small imm[10:5]} & \bitbox{5}{rs2} & \bitbox{5}{rs1} &
+  \bitbox{3}{funct3} & \bitbox{4}{\small imm[4:1]} & \bitbox{1}{\tiny 11} & \bitbox{7}{opcode}
+\end{bytefield}
+\end{center}
+
+\textbf{What the Immediate Represents:} Still just a \textbf{signed constant offset}. Here it is
+the distance in bytes from the current PC to the branch target, so the target is
+\code{PC + imm}. Branch targets are always even, so bit 0 is always 0 and is not stored.
+That frees up a bit and doubles the reach. The layout otherwise reuses the S-type positions,
+with only imm[11] (\code{instr[7]}) and imm[12] (\code{instr[31]}) placed differently.
+
+\textbf{Rebuilt Immediate:} Gather four pieces, append the implied 0, then sign-extend.
+imm[12] is \code{instr[31]} itself, so it is covered by the 20 sign-extension copies.
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,1,4,5,10,11,12,31} \\
+  \bitbox{20}{\small sign extension (copies of \code{i31})} & \bitbox{1}{\tiny i7} &
+  \bitbox{6}{\scriptsize \code{instr[30:25]}} & \bitbox{4}{\tiny \code{instr[11:8]}} &
+  \bitbox{1}{\tiny 0}
+\end{bytefield}
+\end{center}
+
+\textbf{Range:} $\pm$4\,KB from the current PC.
+
+% ----------------------------------------------------------------------
+\subsection{U-Type}
+
+\textbf{Instruction Format}
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,6,7,11,12,31} \\
+  \bitbox{20}{imm[31:12]} & \bitbox{5}{rd} & \bitbox{7}{opcode}
+\end{bytefield}
+\end{center}
+
+\textbf{What the Immediate Represents:} The \textbf{upper 20 bits} of a 32-bit constant.
+LUI writes it straight to \code{rd}. Followed by an ADDI for the lower 12 bits, this can build
+any 32-bit value. AUIPC adds it to the PC to form PC-relative addresses.
+
+\textbf{Rebuilt Immediate:} No sign extension is needed because the bits already sit in the top
+of the word. The lower 12 bits are filled with zeros.
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,11,12,31} \\
+  \bitbox{20}{\small \code{instr[31:12]}} & \bitbox{12}{\small 0}
+\end{bytefield}
+\end{center}
+
+\textbf{Range:} Any multiple of $2^{12}$ (4096).
+
+% ----------------------------------------------------------------------
+\subsection{J-Type}
+
+\textbf{Instruction Format}
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,6,7,11,12,19,20,21,30,31} \\
+  \bitbox{1}{\tiny 20} & \bitbox{10}{imm[10:1]} & \bitbox{1}{\tiny 11} &
+  \bitbox{8}{imm[19:12]} & \bitbox{5}{rd} & \bitbox{7}{opcode}
+\end{bytefield}
+\end{center}
+
+\textbf{What the Immediate Represents:} Again a \textbf{signed constant offset} from the PC
+(the jump target is \code{PC + imm}), just larger than B-type because JAL only needs \code{rd}
+and has more free bits. Bit 0 is implied as 0. imm[19:12] stays in the same position as U-type,
+and imm[10:1] reuses the I-type positions.
+
+\textbf{Rebuilt Immediate:} Gather four pieces, append the implied 0, then sign-extend.
+imm[20] is \code{instr[31]} itself.
+
+\begin{center}
+\begin{bytefield}[bitwidth=1.1em]{32}
+  \bitheader[endianness=big]{0,1,10,11,12,19,20,31} \\
+  \bitbox{12}{\scriptsize sign ext. (\code{i31})} & \bitbox{8}{\scriptsize \code{instr[19:12]}} &
+  \bitbox{1}{\tiny i20} & \bitbox{10}{\scriptsize \code{instr[30:21]}} & \bitbox{1}{\tiny 0}
+\end{bytefield}
+\end{center}
+
+\textbf{Range:} $\pm$1\,MB from the current PC.
+
+% ----------------------------------------------------------------------
+\subsection{Summary}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l L l l}
+\toprule
+\textbf{Type} & \textbf{Immediate Represents} & \textbf{Range} & \textbf{Used By} \\
+\midrule
+\textbf{I} & Signed constant / address offset & $-2048$ to $+2047$ & ADDI etc., Loads, JALR \\
+\textbf{S} & Signed address offset (split in two) & $-2048$ to $+2047$ & SB, SH, SW \\
+\textbf{B} & Signed PC offset, bit 0 implied & $\pm$4\,KB & Branches \\
+\textbf{U} & Upper 20 bits of a constant & multiples of 4096 & LUI, AUIPC \\
+\textbf{J} & Signed PC offset, bit 0 implied & $\pm$1\,MB & JAL \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Design Principles Behind the Scattering:}
+\begin{itemize}
+  \item \textbf{The sign bit is always \code{instr[31]}}, so sign-extension uses the same wire in
+        every format and can start before the type is even decoded.
+  \item \textbf{Register fields never move.} \code{rs1}, \code{rs2} and \code{rd} are always at
+        [19:15], [24:20] and [11:7], so the Register File can read them immediately. The
+        scattered immediate is the price paid for this.
+  \item \textbf{Unknown \code{imm\_sel} returns 0}, matching the decoder's safe defaults.
+\end{itemize}
+
+% ======================================================================
+\newpage
+\section{Register File}
+
+% Shaded register-field boxes, reused in the format diagrams below
+\newcommand{\RsOne}{\bitbox{5}[bgcolor=blue!15]{rs1}}
+\newcommand{\RsTwo}{\bitbox{5}[bgcolor=green!20]{rs2}}
+\newcommand{\Rd}{\bitbox{5}[bgcolor=orange!25]{rd}}
+
+The Register File holds the 32 general-purpose registers \code{x0}--\code{x31}, each 32 bits wide.
+It has \textbf{two read ports} (\code{rs1}, \code{rs2}) and \textbf{one write port} (\code{rd}).
+
+\begin{lstlisting}
+module regfile (
+    input         clk,
+    input         reg_we,
+    input  [4:0]  rs1,
+    input  [4:0]  rs2,
+    input  [4:0]  rd,
+    input  [31:0] rd_data,
+    output [31:0] rs1_data,
+    output [31:0] rs2_data
+);
+    reg [31:0] regs [0:31];
+
+    always @(posedge clk) begin
+        if (reg_we && rd != 5'd0) begin
+            regs[rd] <= rd_data;
+        end
+    end
+
+    assign rs1_data = (rs1 == 5'd0) ? 32'd0 : regs[rs1];
+    assign rs2_data = (rs2 == 5'd0) ? 32'd0 : regs[rs2];
+endmodule
+\end{lstlisting}
+
+Instantiation in \code{cpu.v}:
+
+\begin{lstlisting}
+regfile regfile_inst (.clk(clk), .reg_we(reg_write & ~reset),
+                      .rs1(instr[19:15]), .rs2(instr[24:20]), .rd(instr[11:7]),
+                      .rd_data(result), .rs1_data(rs1_data), .rs2_data(rs2_data));
+\end{lstlisting}
+
+% ----------------------------------------------------------------------
+\subsection{Register Field Positions}
+
+RISC-V keeps the register fields at \textbf{fixed positions} in every format that uses them:
+
+\begin{center}
+\small
+\begin{tabular}{l l}
+\toprule
+\textbf{Field} & \textbf{Bits} \\
+\midrule
+\code{rs1} (source register 1)  & \code{instr[19:15]} \\
+\code{rs2} (source register 2)  & \code{instr[24:20]} \\
+\code{rd}  (destination register) & \code{instr[11:7]} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{center}
+\begin{tabular}{r l}
+ & {\begin{bytefield}[bitwidth=1.1em]{32}
+     \bitheader[endianness=big]{0,6,7,11,12,14,15,19,20,24,25,31}
+   \end{bytefield}} \\
+\small R-type & {\begin{bytefield}[bitwidth=1.1em]{32}
+     \bitbox{7}{funct7} & \RsTwo & \RsOne & \bitbox{3}{funct3} & \Rd & \bitbox{7}{opcode}
+   \end{bytefield}} \\[4pt]
+\small I-type & {\begin{bytefield}[bitwidth=1.1em]{32}
+     \bitbox{12}{imm[11:0]} & \RsOne & \bitbox{3}{funct3} & \Rd & \bitbox{7}{opcode}
+   \end{bytefield}} \\[4pt]
+\small S-type & {\begin{bytefield}[bitwidth=1.1em]{32}
+     \bitbox{7}{imm[11:5]} & \RsTwo & \RsOne & \bitbox{3}{funct3} & \bitbox{5}{imm[4:0]} & \bitbox{7}{opcode}
+   \end{bytefield}} \\[4pt]
+\small B-type & {\begin{bytefield}[bitwidth=1.1em]{32}
+     \bitbox{1}{\tiny 12} & \bitbox{6}{\small imm[10:5]} & \RsTwo & \RsOne & \bitbox{3}{funct3} &
+     \bitbox{4}{\small imm[4:1]} & \bitbox{1}{\tiny 11} & \bitbox{7}{opcode}
+   \end{bytefield}} \\[4pt]
+\small U-type & {\begin{bytefield}[bitwidth=1.1em]{32}
+     \bitbox{20}{imm[31:12]} & \Rd & \bitbox{7}{opcode}
+   \end{bytefield}} \\[4pt]
+\small J-type & {\begin{bytefield}[bitwidth=1.1em]{32}
+     \bitbox{1}{\tiny 20} & \bitbox{10}{imm[10:1]} & \bitbox{1}{\tiny 11} &
+     \bitbox{8}{imm[19:12]} & \Rd & \bitbox{7}{opcode}
+   \end{bytefield}}
+\end{tabular}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{l c c c}
+\toprule
+\textbf{Type} & \textbf{rs1} & \textbf{rs2} & \textbf{rd} \\
+\midrule
+R & Yes & Yes & Yes \\
+I & Yes & --  & Yes \\
+S & Yes & Yes & --  \\
+B & Yes & Yes & --  \\
+U & --  & --  & Yes \\
+J & --  & --  & Yes \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Because the positions never move, the register addresses can be wired \textbf{straight from the
+instruction} to the Register File, with no decoding or muxing.
+
+% ----------------------------------------------------------------------
+\subsection{Reading: Always On, Used Only When Valid}
+
+\code{instr[19:15]} and \code{instr[24:20]} are sent to the Register File \textbf{unconditionally}
+on every instruction, and \code{rs1\_data} / \code{rs2\_data} are always produced. Whether the
+read-back data is \emph{meaningful} depends on the instruction type:
+
+\begin{itemize}
+  \item If the type actually has \code{rs1} / \code{rs2}, those bits really are register addresses,
+        so the read-back value is the register we want.
+  \item If not, those bits belong to something else (usually the immediate). The Register File
+        still reads \emph{some} register, but the control signals make sure the value is
+        \textbf{never used}.
+\end{itemize}
+
+\textbf{Example: \code{addi x1, x0, 5} (I-type).} \code{instr[24:20]} holds imm[4:0] = 5, so the
+Register File reads \code{x5} on the \code{rs2} port. This is harmless, because
+\code{alu\_src\_b = 1} selects the immediate and \code{rs2\_data} is ignored.
+
+\textbf{Reading \code{x0}:} \code{x0} is hardwired to zero, so any read of register 0 returns 0:
+
+\begin{lstlisting}
+assign rs1_data = (rs1 == 5'd0) ? 32'd0 : regs[rs1];
+assign rs2_data = (rs2 == 5'd0) ? 32'd0 : regs[rs2];
+\end{lstlisting}
+
+The read is \textbf{combinational}: data appears as soon as the instruction changes, with no
+clock needed.
+
+% ----------------------------------------------------------------------
+\subsection{Writing: Only When \code{reg\_write} Is Active}
+
+\code{instr[11:7]} (\code{rd}) and \code{result} are also sent to the Register File on every
+instruction. A write only happens when \textbf{all} of these hold at the rising clock edge:
+
+\begin{itemize}
+  \item \code{reg\_write = 1}: the instruction type produces a value for \code{rd}.
+  \item \code{reset = 0}: gated outside the module as \code{reg\_we = reg\_write \& \textasciitilde reset}.
+  \item \code{rd != 0}: writes to \code{x0} are discarded.
+\end{itemize}
+
+\begin{lstlisting}
+always @(posedge clk) begin
+    if (reg_we && rd != 5'd0) begin
+        regs[rd] <= rd_data;
+    end
+end
+\end{lstlisting}
+
+\textbf{Example: \code{sw x2, 8(x1)} (S-type).} The datapath still computes
+\code{result = alu\_result = x1 + 8} and sends it to the Register File's \code{rd\_data}
+input. The ``rd'' bits \code{instr[11:7]} also hold imm[4:0] = 8, so the write port is pointing
+at \code{x8}. Because \code{reg\_write = 0} for stores, nothing is written and \code{x8} is safe.
+Only \code{mem\_write} is active, so the value goes to Data Memory instead.
+
+\textbf{Example: Branches.} The ALU computes \code{rs1 - rs2} (or SLT/SLTU) only to set the
+zero flag. \code{reg\_write = 0}, so the comparison result is never stored.
+
+% ----------------------------------------------------------------------
+\subsection{Timing: Combinational Read, Clocked Write}
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l l L}
+\toprule
+\textbf{Operation} & \textbf{When} & \textbf{Why} \\
+\midrule
+Read  & Continuously (combinational) & Operands are ready within the same cycle as the instruction fetch. \\
+Write & Rising clock edge only & Gives the ALU / memory result time to settle, and avoids a
+        combinational loop (read $\rightarrow$ ALU $\rightarrow$ write $\rightarrow$ read). \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The \textbf{critical path} is: Register File read $\rightarrow$ ALU $\rightarrow$ (Data Memory)
+$\rightarrow$ result mux $\rightarrow$ Register File write input. It must finish within one clock
+period to avoid setup-time violations.
+
+\end{document}
