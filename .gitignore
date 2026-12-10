@@ -5,3 +5,4 @@ a.out
 build/
 synth/*.lib
 synth/core_netlist.v
+synth/core_netlist_timing.v
