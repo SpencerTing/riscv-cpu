@@ -1,0 +1,14 @@
+# Generic Synthesis of the RISC-V Core (No Memories, No Console)
+
+# Load the Core's Design Files only
+read_verilog rtl/alu.v rtl/regfile.v rtl/decoder.v rtl/immgen.v rtl/core.v
+
+# Convert RTL to Generic Gates and FFs, with core as the Top Module
+synth -top core
+
+# Print Cell Counts per module and in Total
+stat
+
+# To run the script:
+# yosys -s synth/synth_generic.ys
+# yosys -s synth/synth_generic.ys | tail -40

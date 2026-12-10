@@ -1,0 +1,21 @@
+# Synthesize the RISC-V core onto the SkyWater 130nm standard-cell library
+# Run from the repo root: yosys -s synth/synth_sky130.ys
+
+# Load the core's design files only (no memories, no console)
+read_verilog rtl/alu.v rtl/regfile.v rtl/immgen.v rtl/decoder.v rtl/core.v
+
+# Generic synthesis, flattened into one module so timing paths cross module boundaries
+synth -top core -flatten
+
+# Map flip-flops onto Sky130 flip-flop cells
+dfflibmap -liberty synth/sky130_fd_sc_hd__tt_025C_1v80.lib
+
+# Map the remaining logic onto Sky130 gates (skip special low-power cells)
+abc -liberty synth/sky130_fd_sc_hd__tt_025C_1v80.lib -dont_use *lpflow* -dont_use *probe*
+
+# Clean up and report area in square micrometres
+opt_clean
+stat -liberty synth/sky130_fd_sc_hd__tt_025C_1v80.lib
+
+# Save the gate-level netlist for timing analysis
+write_verilog -noattr synth/core_netlist.v
