@@ -6,3 +6,10 @@ build/
 synth/*.lib
 synth/core_netlist.v
 synth/core_netlist_timing.v
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*.toc
+docs/*.fls
+docs/*.fdb_latexmk
+docs/*.synctex.gz

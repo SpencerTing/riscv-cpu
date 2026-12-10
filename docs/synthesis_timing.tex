@@ -1,0 +1,954 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codebg}{RGB}{246,246,246}
+\definecolor{codeframe}{RGB}{210,210,210}
+\definecolor{cmt}{RGB}{110,110,110}
+\definecolor{notebg}{RGB}{235,244,250}
+\definecolor{noteframe}{RGB}{120,170,210}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{codeframe},
+  framesep=4pt, xleftmargin=6pt, xrightmargin=6pt,
+  breaklines=true, breakatwhitespace=false,
+  columns=fullflexible, keepspaces=true,
+  showstringspaces=false, upquote=true,
+  commentstyle=\color{cmt}\itshape,
+  aboveskip=8pt, belowskip=8pt
+}
+\lstdefinestyle{shell}{language=bash, morecomment=[l]{\#}}
+\lstdefinestyle{script}{morecomment=[l]{\#}}
+\lstdefinestyle{out}{backgroundcolor=\color{white}}
+
+\newcommand{\note}[1]{%
+  \par\smallskip\noindent
+  \fcolorbox{noteframe}{notebg}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\small #1}}%
+  \par\smallskip}
+
+\newcommand{\cell}[1]{\texttt{#1}}
+\newcommand{\um}{\,$\mu$m$^2$}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+
+\title{\textbf{Synthesis, Area and Timing Analysis\\of a Single-Cycle RV32I Core}\\[4pt]
+\large SkyWater 130\,nm with Yosys and OpenSTA}
+\author{Spencer Ting}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\tableofcontents
+\bigskip
+
+%=====================================================================
+\section{Overview}
+%=====================================================================
+
+Simulation (Icarus Verilog) proves the CPU \emph{behaves} correctly. It says nothing about what the
+design would look like as real hardware: how many gates it needs, how much silicon it occupies, and how
+fast it can be clocked. This document answers those three questions for the single-cycle core, using
+two open-source tools:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Yosys} performs \emph{synthesis}: it converts the Verilog RTL into a \emph{netlist},
+        a list of real logic cells and the wires between them.
+  \item \textbf{OpenSTA} performs \emph{static timing analysis} (STA): it adds up the delay of every
+        cell along every path and checks whether each path finishes within one clock period.
+\end{itemize}
+
+Both tools read the same \textbf{cell library}, which describes the real transistor-level cells of the
+SkyWater 130\,nm process.
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=3pt, minimum width=2.6cm, minimum height=0.95cm, align=center, font=\small},
+  file/.style={draw, minimum width=2.6cm, minimum height=0.95cm, align=center, font=\small, fill=codebg},
+  arr/.style={-{Stealth[length=2.2mm]}, thick}]
+  \node[file] (rtl) {RTL\\\scriptsize\texttt{rtl/*.v}};
+  \node[box, right=1.0cm of rtl] (yosys) {\textbf{Yosys}\\\scriptsize synthesis};
+  \node[file, right=1.0cm of yosys] (net) {Netlist\\\scriptsize\texttt{core\_netlist.v}};
+  \node[box, right=1.0cm of net] (sta) {\textbf{OpenSTA}\\\scriptsize timing};
+  \node[file, above=0.8cm of net] (lib) {Cell library\\\scriptsize\texttt{.lib}};
+  \node[font=\small, below=0.55cm of yosys] (area) {area report};
+  \node[font=\small, below=0.55cm of sta] (tim) {timing report};
+  \draw[arr] (rtl) -- (yosys);
+  \draw[arr] (yosys) -- (net);
+  \draw[arr] (net) -- (sta);
+  \draw[arr] (lib) -| (yosys);
+  \draw[arr] (lib) -| (sta);
+  \draw[arr] (yosys) -- (area);
+  \draw[arr] (sta) -- (tim);
+\end{tikzpicture}
+\end{center}
+
+\subsection{What is synthesized: the core, not the memories}
+
+The design was split into two levels:
+
+\begin{itemize}[leftmargin=*]
+  \item \texttt{core.v} contains all of the processor's \emph{logic}: PC, decoder, register file,
+        immediate generator, ALU, multiplexers and next-PC logic.
+  \item \texttt{cpu.v} is the top level. It connects the core to the instruction memory, data memory
+        and console.
+\end{itemize}
+
+Only the core is synthesized. The memories are left out because they are written as plain Verilog
+arrays, and synthesis would build them from individual flip-flops: the 4\,KB data memory alone is
+$1024 \times 32 = 32{,}768$ bits, about 32 times the storage of the entire core. Real chips use dedicated
+\textbf{SRAM macros} for memory, which are far denser than flip-flops, so excluding the memories gives
+a realistic picture of the logic.
+
+\subsection{Files used}
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+File & Purpose \\
+\midrule
+\texttt{synth/synth\_generic.ys}        & Yosys script: synthesis to generic gates \\
+\texttt{synth/synth\_sky130.ys}         & Yosys script: synthesis to SkyWater 130\,nm cells \\
+\texttt{synth/synth\_sky130\_timing.ys} & As above, with a delay target (experiment) \\
+\texttt{synth/sky130\_fd\_sc\_hd\_\_tt\_025C\_1v80.lib} & SkyWater 130\,nm cell library \\
+\texttt{synth/core\_netlist.v}          & Gate-level netlist written by Yosys \\
+\texttt{sta/sta.tcl}                    & OpenSTA script: constraints and reports \\
+\texttt{sta/sta\_timing.tcl}            & As above, for the timing-driven netlist \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+All commands are run from the repository root, because every path inside the scripts is written
+relative to it.
+
+%=====================================================================
+\section{Generic synthesis}
+%=====================================================================
+
+The first step converts the RTL into Yosys's own \emph{generic} cells (\cell{\$\_AND\_},
+\cell{\$\_MUX\_}, \cell{\$\_DFFE\_PP\_}, \dots). These cells have no physical size or delay, but the
+result shows the \emph{structure} of the design: how much logic each module needs and how many bits of
+state it stores.
+
+\subsection{The script}
+
+\begin{lstlisting}[style=script]
+# Load the core's design files only (no memories, no console)
+read_verilog rtl/alu.v rtl/regfile.v rtl/immgen.v rtl/decoder.v rtl/core.v
+
+# Convert RTL to generic gates and flip-flops, with core as the top module
+synth -top core
+
+# Print cell counts per module and in total
+stat
+\end{lstlisting}
+
+\begin{description}[leftmargin=1em, font=\ttfamily]
+  \item[read\_verilog] Parses the Verilog files and builds an internal model of every module. Only the
+        files needed by the core are listed; the testbenches and memories are not loaded.
+  \item[synth -top core] Runs Yosys's complete generic synthesis flow with \texttt{core} as the top of
+        the hierarchy. Internally this elaborates the hierarchy, converts \texttt{always} blocks into
+        multiplexers and flip-flops, optimizes the logic (constant folding, removing unused or duplicate
+        cells), and hands the combinational logic to \textbf{ABC} (see Section~\ref{sec:abc}) to be
+        rebuilt from simple gates.
+  \item[stat] Prints the number of each cell type, per module and for the whole design.
+\end{description}
+
+\subsection{Running it}
+
+\begin{lstlisting}[style=shell]
+yosys -s synth/synth_generic.ys
+\end{lstlisting}
+
+The \texttt{-s} flag means ``run the commands in this script file''. The output is long; the part that
+matters is the statistics block at the end.
+
+\subsection{Result}
+
+The per-module counts (abridged):
+
+\begin{lstlisting}[style=out]
+=== regfile ===
+     4553 cells
+      260   $_ANDNOT_
+      501   $_AND_
+     1024   $_DFFE_PP_
+     1280   $_MUX_
+      707   $_NAND_
+      391   $_NOR_
+      ...
+
+=== core ===          (logic in core.v itself, excluding submodules)
+      680 cells
+        1   $_SDFFE_PP0P_
+       31   $_SDFF_PP0_
+      ...
+
+=== design hierarchy ===
+     6603 core
+     1246 alu
+       44 decoder
+       80 immgen
+     4553 regfile
+\end{lstlisting}
+
+\subsection{Interpreting the result}
+
+\paragraph{Reading cell names.}
+Every generic cell name describes the cell's function:
+
+\begin{itemize}[leftmargin=*]
+  \item \cell{\$\_AND\_}, \cell{\$\_NAND\_}, \cell{\$\_XOR\_}, \dots: simple 2-input gates.
+  \item \cell{\$\_ANDNOT\_} is $A \cdot \overline{B}$; \cell{\$\_ORNOT\_} is $A + \overline{B}$.
+  \item \cell{\$\_MUX\_} is a 2-to-1 multiplexer.
+  \item \cell{\$\_DFFE\_PP\_} is a D flip-flop with an \textbf{E}nable; \texttt{PP} means both the
+        clock and the enable are active on a \textbf{P}ositive level/edge.
+  \item \cell{\$\_SDFF\_PP0\_} is a flip-flop with a \textbf{S}ynchronous reset to \textbf{0}. This is
+        the PC, whose reset is written as \texttt{if (reset) pc <= 0} inside \texttt{always @(posedge clk)}.
+\end{itemize}
+
+\paragraph{Counting flip-flops.}
+A flip-flop stores exactly one bit, so the flip-flop count equals the number of state bits:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Where & Cells & Bits of state \\
+\midrule
+PC (\texttt{core.v})        & 31 \cell{\$\_SDFF\_PP0\_} + 1 \cell{\$\_SDFFE\_PP0P\_} & 32 \\
+Register file               & 1024 \cell{\$\_DFFE\_PP\_}                              & $32 \times 32 = 1024$ \\
+\midrule
+\textbf{Total}              &                                                          & \textbf{1056} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Writing a register needs no extra flip-flops: the write data is a wire that goes to every register,
+and only the register selected by \texttt{rd} (with the write enable high) captures it. That selection is
+the ``E'' in \cell{\$\_DFFE\_PP\_}.
+
+\note{\textbf{Register x0 was not removed.} Register x0 is never written (the write logic checks
+\texttt{rd != 0}) and is never read (the read logic returns 0 when the address is 0), so its 32
+flip-flops are dead hardware. Yosys did not prove this and kept them. Declaring the array as
+\texttt{regs[1:31]} would make the intent explicit and save 32 flip-flops and their read-multiplexer
+inputs. Synthesis tools do not find every optimization.}
+
+\paragraph{Where the logic goes.}
+
+\begin{center}
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+Module & Cells & Share & Main contents \\
+\midrule
+Register file      & 4553 & 69\% & 1024 flip-flops, two 32-to-1 read multiplexers per bit \\
+ALU                & 1246 & 19\% & adder/subtractor, two comparators, shifters \\
+Core (glue logic)  &  680 & 10\% & PC, \texttt{pc+4} and \texttt{pc+imm} adders, datapath muxes \\
+Immediate generator&   80 &  1\% & mostly wiring and sign extension \\
+Decoder            &   44 &  1\% & opcode comparisons \\
+\midrule
+\textbf{Total}     & \textbf{6603} & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+In a simple CPU, \textbf{storage dominates, not computation}. The register file's read ports alone are
+1280 multiplexers, because each of the two ports must choose 1 of 32 registers for every one of 32 bits.
+
+%=====================================================================
+\section{Synthesis onto SkyWater \texorpdfstring{130\,nm}{130 nm} cells}
+%=====================================================================
+
+Generic cells have no size. To get a physical \textbf{area}, the design must be built from the cells of
+a real manufacturing process.
+
+\subsection{The cell library (\texttt{.lib})}
+
+A \emph{standard-cell library} is the set of pre-designed logic cells a foundry offers: NAND gates,
+multiplexers, flip-flops and so on, each in several \emph{drive strengths}. The library file, in
+Liberty format (\texttt{.lib}), describes for every cell:
+
+\begin{itemize}[leftmargin=*]
+  \item its \textbf{function} (e.g.\ \cell{nand2\_1} computes $\overline{A \cdot B}$);
+  \item its \textbf{area} in $\mu$m$^2$;
+  \item its \textbf{delay}, as tables indexed by the input signal's transition time and the
+        capacitive load the cell drives;
+  \item its \textbf{power}, and timing requirements such as flip-flop setup and hold times.
+\end{itemize}
+
+The library is obtained once:
+
+\begin{lstlisting}[style=shell]
+curl -L -o synth/sky130_fd_sc_hd__tt_025C_1v80.lib https://raw.githubusercontent.com/The-OpenROAD-Project/OpenROAD-flow-scripts/master/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib
+\end{lstlisting}
+
+The file name encodes exactly which conditions it describes:
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Part of name & Meaning \\
+\midrule
+\texttt{sky130}  & SkyWater 130\,nm process \\
+\texttt{fd\_sc\_hd} & foundry-provided standard cells, \textbf{h}igh-\textbf{d}ensity variant \\
+\texttt{tt}      & \textbf{t}ypical-\textbf{t}ypical transistors (average manufacturing) \\
+\texttt{025C}    & temperature 25\,$^\circ$C \\
+\texttt{1v80}    & supply voltage 1.80\,V \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+This combination is called a \textbf{corner}. Real sign-off also checks slow corners (slow transistors,
+high temperature, low voltage) where the design is slowest.
+
+Cell names follow a pattern. In \cell{sky130\_fd\_sc\_hd\_\_a21oi\_1}, the function is \cell{a21oi}
+(2-input AND into a 2-input OR, inverted: $\overline{A_1 A_2 + B_1}$), and the final \cell{\_1} is the
+\textbf{drive strength}. A larger number means a stronger, larger, faster cell; \cell{\_0} is the weakest.
+
+\subsection{The script}
+
+\begin{lstlisting}[style=script]
+# Load the core's design files only (no memories, no console)
+read_verilog rtl/alu.v rtl/regfile.v rtl/immgen.v rtl/decoder.v rtl/core.v
+
+# Generic synthesis, flattened into one module so timing paths cross module boundaries
+synth -top core -flatten
+
+# Map flip-flops onto Sky130 flip-flop cells
+dfflibmap -liberty synth/sky130_fd_sc_hd__tt_025C_1v80.lib
+
+# Map the remaining logic onto Sky130 gates (skip special low-power cells)
+abc -liberty synth/sky130_fd_sc_hd__tt_025C_1v80.lib -dont_use *lpflow* -dont_use *probe*
+
+# Clean up and report area in square micrometres
+opt_clean
+stat -liberty synth/sky130_fd_sc_hd__tt_025C_1v80.lib
+
+# Save the gate-level netlist for timing analysis
+write_verilog -noattr synth/core_netlist.v
+\end{lstlisting}
+
+\begin{description}[leftmargin=1em, font=\ttfamily]
+  \item[synth -top core -flatten] Same generic synthesis as before, but \texttt{-flatten} merges all
+        submodules into a single module. Timing analysis must follow paths across module boundaries
+        (decoder $\rightarrow$ ALU $\rightarrow$ PC), and the netlist is simpler as one module.
+  \item[dfflibmap -liberty \dots] Replaces every generic flip-flop with the best-matching flip-flop cell
+        from the library.
+  \item[abc -liberty \dots] Replaces all remaining combinational logic with real library gates
+        (Section~\ref{sec:abc}). The \texttt{-dont\_use} options exclude cell families that do not belong
+        in an ordinary design: \texttt{lpflow} cells are special power-gating and isolation cells, and
+        \texttt{probe} cells are for test access. In an early run without these options, ABC chose
+        \texttt{lpflow} isolation cells simply because they matched the logic cheaply.
+  \item[opt\_clean] Removes wires and cells left unused by the mapping.
+  \item[stat -liberty \dots] Like \texttt{stat}, but also looks up each cell's area in the library and
+        reports the total in $\mu$m$^2$.
+  \item[write\_verilog -noattr \dots] Writes the netlist as structural Verilog: one line per cell
+        instance and its connections. \texttt{-noattr} omits Yosys's internal annotations. OpenSTA reads
+        this file.
+\end{description}
+
+\subsection{ABC: how logic becomes real cells}\label{sec:abc}
+
+\textbf{ABC} is a logic optimization and technology-mapping tool from UC Berkeley. Yosys calls it
+internally. The two tools split the work:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Yosys} understands the Verilog, identifies registers, multiplexers and adders, maps
+        flip-flops, and reduces everything else to simple generic logic.
+  \item \textbf{ABC} decides which \emph{library cells} to build that logic from.
+\end{itemize}
+
+The second job is a search problem called \textbf{technology mapping}. The same Boolean function can be
+built from the library in many ways (for example, $AB + C$ as one \cell{a21o} cell, or as a
+\cell{nand2} feeding an \cell{o21ai}), and each choice has a different area and delay. ABC searches for a
+good covering according to its objective. \textbf{By default, its objective is minimum area.}
+
+\subsection{Running it}
+
+\begin{lstlisting}[style=shell]
+yosys -s synth/synth_sky130.ys | tail -40
+\end{lstlisting}
+
+\subsection{Result}
+
+The end of the statistics block (abridged, largest contributors shown):
+
+\begin{lstlisting}[style=out]
+=== core ===
+     4188 5.63E+04 cells
+     1024 3.07E+04   sky130_fd_sc_hd__edfxtp_1
+      421 9.48E+03   sky130_fd_sc_hd__mux4_2
+      410 2.05E+03   sky130_fd_sc_hd__o21ai_0
+      476 1.79E+03   sky130_fd_sc_hd__nor2_1
+      331 1.66E+03   sky130_fd_sc_hd__a21oi_1
+      143 1.43E+03   sky130_fd_sc_hd__mux2i_1
+      362 1.36E+03   sky130_fd_sc_hd__nand2_1
+       32  640.614   sky130_fd_sc_hd__dfxtp_1
+      ...
+
+   Area for cell type $scopeinfo is unknown!
+
+   Chip area for module '\core': 56319.014400
+     of which used for sequential elements: 31390.105600 (55.74%)
+\end{lstlisting}
+
+\subsection{Interpreting the result}
+
+Each row is \emph{count}, \emph{total area of those cells in $\mu$m$^2$}, \emph{cell name}.
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Total: 4188 cells, 56{,}319\um{} $\approx$ 0.056\,mm$^2$}, roughly a
+        $0.24 \times 0.24$\,mm square of silicon. This counts only the cells themselves; a placed and
+        routed layout is larger because wires and spacing need room.
+  \item \textbf{\cell{edfxtp\_1} $\times$ 1024 $\approx$ 30{,}750\um:} the register file. An
+        \cell{edfxtp} is a flip-flop with a built-in enable (\cell{e}), matching the 1024
+        \cell{\$\_DFFE\_PP\_} cells of the generic run.
+  \item \textbf{\cell{dfxtp\_1} $\times$ 32 $\approx$ 641\um:} the PC. It became a plain flip-flop; the
+        synchronous reset was absorbed into ordinary logic in front of it.
+  \item \textbf{\cell{mux4\_2} $\times$ 421 $\approx$ 9{,}480\um:} the register file's two read
+        ports, built from 4-input multiplexers chained into the 32-to-1 selection.
+  \item \textbf{55.74\% sequential:} more than half of the core's area is flip-flops. Adding the read
+        multiplexers, about \textbf{70\%} of the core is register-file storage and access. The ALU,
+        decoder, immediate generator and next-PC logic share the remaining 30\%.
+\end{itemize}
+
+\paragraph{Warnings that can be ignored.}
+\begin{itemize}[leftmargin=*]
+  \item \texttt{Found unsupported expression \dots\ skipping}: printed for scan and special flip-flops
+        whose behaviour Yosys cannot parse. It simply does not use those cells.
+  \item \texttt{Area for cell type \$scopeinfo is unknown!}: \texttt{-flatten} leaves
+        \texttt{\$scopeinfo} markers recording where each original module was. They are bookkeeping,
+        not hardware. Adding \texttt{delete t:\$scopeinfo} before \texttt{stat} silences the warning.
+\end{itemize}
+
+%=====================================================================
+\section{Static timing analysis}
+%=====================================================================
+
+\subsection{Concepts}
+
+Every path that starts at a clock edge must finish before the next clock edge. For each path, STA
+computes:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Arrival time}: when the signal reaches the end of the path, found by adding the delay
+        of every cell along it. Each cell's delay is looked up in the \texttt{.lib} from its input
+        transition and the load it drives.
+  \item \textbf{Required time}: the clock period, minus the receiving flip-flop's \textbf{setup time},
+        the short interval for which data must be stable before the clock edge.
+  \item \textbf{Slack} $=$ required $-$ arrival. Positive slack means the path \textbf{meets} timing;
+        negative slack is a \textbf{violation}: the path is too slow for the clock.
+\end{itemize}
+
+The path with the smallest slack is the \textbf{critical path}. It limits the maximum clock frequency.
+
+The analysis is \emph{static}: no inputs are applied and nothing is simulated. Every path is checked,
+not only those a particular test exercises.
+
+\subsection{An intuitive view of the minimum clock period}\label{sec:tmin}
+
+Think of one clock cycle as a race that every path must finish. For a path from one flip-flop to
+another, the race has three legs:
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Clock-to-Q} ($T_{\text{clk-to-Q}}$): after the clock edge, the \emph{launching}
+        flip-flop needs a short time before its new value appears at its output \texttt{Q}.
+  \item \textbf{Combinational logic} ($T_{\text{comb}}$): the new value ripples through the gates
+        between the two flip-flops (decoder, ALU, multiplexers, \dots).
+  \item \textbf{Setup} ($T_{\text{setup}}$): the \emph{capturing} flip-flop needs its input to be stable
+        for a short time \emph{before} the next clock edge, or it may capture the wrong value.
+\end{enumerate}
+
+\begin{center}
+\begin{tikzpicture}[x=0.62cm, y=0.55cm, font=\small]
+  % clock waveform
+  \draw[thick] (0,4) -- (0,5) -- (8,5) -- (8,4) -- (16,4) -- (16,5) -- (19,5);
+  \draw[thick] (-1,4) -- (0,4);
+  \node[left] at (-1,4.5) {\texttt{clk}};
+  \draw[dashed] (0,4) -- (0,-1.6);
+  \draw[dashed] (16,4) -- (16,-1.6);
+  \node[below] at (0,-1.6) {edge 1 (launch)};
+  \node[below] at (16,-1.6) {edge 2 (capture)};
+  % legs
+  \fill[blue!15] (0,1.6) rectangle (1.4,2.8);
+  \draw (0,1.6) rectangle (1.4,2.8);
+  \node at (0.7,2.2) {\scriptsize c-Q};
+  \fill[orange!20] (1.4,1.6) rectangle (12.6,2.8);
+  \draw (1.4,1.6) rectangle (12.6,2.8);
+  \node at (7,2.2) {combinational logic $T_{\text{comb}}$};
+  \fill[red!15] (14.6,1.6) rectangle (16,2.8);
+  \draw (14.6,1.6) rectangle (16,2.8);
+  \node at (15.3,2.2) {\scriptsize setup};
+  % slack
+  \draw[<->, thick, green!50!black] (12.6,0.6) -- (14.6,0.6);
+  \node[green!40!black, below] at (13.6,0.6) {slack};
+  % period
+  \draw[<->] (0,-0.6) -- (16,-0.6);
+  \node[fill=white, inner sep=1pt] at (8,-0.6) {clock period $T_{\text{clk}}$};
+\end{tikzpicture}
+\end{center}
+
+The cycle is long enough only if the three legs fit inside it. The shortest workable period is when they
+exactly fill it, with no slack left:
+\[
+  \boxed{\,T_{\min} = T_{\text{clk-to-Q}} + T_{\text{comb,critical}} + T_{\text{setup}}\,}
+  \qquad\qquad f_{\max} = \frac{1}{T_{\min}}
+\]
+(assuming an ideal clock that reaches both flip-flops at the same instant, i.e.\ zero skew).
+
+\textbf{Slack is the unused part of the cycle}, the green gap in the diagram:
+\[
+  \text{slack} = T_{\text{clk}} - T_{\min}
+  \qquad\Longleftrightarrow\qquad
+  \boxed{\,T_{\min} = T_{\text{clk}} - \text{slack}\,}
+\]
+So the clock period chosen in the script does not change $T_{\min}$; it only changes how much slack is
+reported. A 20\,ns clock with 1.5\,ns of slack and a 30\,ns clock with 11.5\,ns of slack describe the same
+circuit.
+
+\paragraph{A worked example.} Suppose a register-to-register path has $T_{\text{clk-to-Q}} = 0.5$\,ns,
+$T_{\text{comb}} = 7$\,ns and $T_{\text{setup}} = 0.5$\,ns. Then $T_{\min} = 0.5 + 7 + 0.5 = 8$\,ns and
+$f_{\max} = 1/8\text{\,ns} = 125$\,MHz. Analysed with a 10\,ns clock, STA would report
+$\text{slack} = 10 - 8 = 2$\,ns, and $10 - 2 = 8$\,ns recovers the same $T_{\min}$.
+
+\note{\textbf{Do not count setup twice.} In an OpenSTA report, the \texttt{data arrival time} already
+includes clock-to-Q (when the path starts at a flip-flop) and all combinational delays, and the
+\texttt{data required time} already subtracts the setup time. Using $T_{\min} = T_{\text{clk}} -
+\text{slack}$ is therefore always safe. Adding setup time separately on top of a figure that already
+contains it would double-count it.}
+
+
+\subsection{Modelling the memories}
+
+In a single-cycle CPU the true critical path leaves the core and returns: PC $\rightarrow$ instruction
+memory $\rightarrow$ decoder $\rightarrow$ register file $\rightarrow$ ALU $\rightarrow$ data memory
+$\rightarrow$ result multiplexer $\rightarrow$ register file. With only the core synthesized, STA sees
+the segments between the core's ports. \textbf{Input and output delays} tell STA how long the outside
+world takes. For this first analysis both are set to 0, which models \emph{instant} memories. The result
+is therefore the core's \emph{own} logic delay and is optimistic.
+
+\subsection{The script}
+
+\begin{lstlisting}[style=script]
+# ---------- 1. Load the cell library and the netlist ----------
+read_liberty synth/sky130_fd_sc_hd__tt_025C_1v80.lib
+read_verilog synth/core_netlist.v
+link_design core
+
+# ---------- 2. Constraints: tell STA how the design is used ----------
+set period 20
+create_clock -name clk -period $period [get_ports clk]
+
+set data_inputs [delete_from_list [all_inputs] [get_ports clk]]
+set_input_delay 0 -clock clk $data_inputs
+set_output_delay 0 -clock clk [all_outputs]
+
+# ---------- 3. Reports ----------
+report_checks -path_delay max
+report_wns
+report_clock_min_period
+\end{lstlisting}
+
+\paragraph{Tcl basics.} OpenSTA scripts are written in Tcl. Each line is a command followed by its
+arguments. Square brackets \texttt{[\,\dots\,]} run the inner command first and substitute its result,
+so \texttt{[get\_ports clk]} finds the \texttt{clk} port and passes it on. \texttt{set name value}
+stores a variable, which is read back as \texttt{\$name}. Lines starting with \texttt{\#} are comments.
+
+\begin{description}[leftmargin=1em, font=\ttfamily]
+  \item[read\_liberty] Loads the cell library, so every cell's delay tables and setup times are known.
+  \item[read\_verilog] Loads the gate-level \emph{netlist} written by Yosys, not the RTL.
+  \item[link\_design core] Connects every cell instance in the netlist to its library description,
+        with \texttt{core} as the top module. After this, STA knows the complete circuit.
+  \item[create\_clock] Declares that port \texttt{clk} carries a clock with a 20\,ns period
+        (50\,MHz). Units are nanoseconds, as defined by the library. The clock is \emph{ideal}: it
+        reaches every flip-flop at the same instant.
+  \item[set\_input\_delay] States that each data input changes 0\,ns after the clock edge.
+        \texttt{delete\_from\_list} removes \texttt{clk} from the list of all inputs, since the clock
+        itself is not data.
+  \item[set\_output\_delay] States that each output must be valid 0\,ns before the next clock edge,
+        meaning the outside world needs no extra time.
+  \item[report\_checks -path\_delay max] Prints the single worst path for \emph{setup} (``max''
+        delay), cell by cell.
+  \item[report\_wns] Prints the \textbf{worst negative slack}: 0 if every path meets timing, or the
+        most negative slack otherwise.
+  \item[report\_clock\_min\_period] Reports the minimum clock period over register-to-register paths.
+\end{description}
+
+\subsection{Running it}
+
+\begin{lstlisting}[style=shell]
+sta -exit sta/sta.tcl
+\end{lstlisting}
+
+The \texttt{-exit} flag makes OpenSTA quit when the script ends; without it, OpenSTA stays at an
+interactive \texttt{sta>} prompt.
+
+\subsection{Result}
+
+\begin{lstlisting}[style=out]
+Startpoint: imem_data[4] (input port clocked by clk)
+Endpoint: _6997_ (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: max
+
+  Delay    Time   Description
+---------------------------------------------------------
+   0.00    0.00   clock clk (rise edge)
+   0.00    0.00   clock network delay (ideal)
+   0.00    0.00 ^ input external delay
+   0.00    0.00 ^ imem_data[4] (in)
+   0.13    0.13 ^ _5804_/Y (sky130_fd_sc_hd__nand3b_1)
+   0.27    0.40 v _5838_/Y (sky130_fd_sc_hd__nor3_1)
+   4.74    5.15 ^ _5893_/Y (sky130_fd_sc_hd__a2111oi_0)
+   0.10    5.25 v _3299_/Y (sky130_fd_sc_hd__a21oi_1)
+   2.09    7.33 ^ _3323_/Y (sky130_fd_sc_hd__a31oi_1)
+   0.10    7.43 v _3406_/Y (sky130_fd_sc_hd__nor2b_1)
+   0.46    7.89 v _3408_/X (sky130_fd_sc_hd__maj3_1)
+   0.23    8.12 v _3412_/X (sky130_fd_sc_hd__o211a_1)
+   0.30    8.41 ^ _3414_/Y (sky130_fd_sc_hd__o32ai_1)
+   0.15    8.56 v _3415_/Y (sky130_fd_sc_hd__a21oi_1)
+   0.39    8.95 v _3416_/X (sky130_fd_sc_hd__maj3_1)
+   0.39    9.34 v _3417_/X (sky130_fd_sc_hd__maj3_1)
+   0.39    9.74 v _3418_/X (sky130_fd_sc_hd__maj3_1)
+   0.39   10.13 v _3420_/X (sky130_fd_sc_hd__maj3_1)
+   0.38   10.51 v _3421_/X (sky130_fd_sc_hd__maj3_1)
+   0.23   10.74 ^ _3423_/Y (sky130_fd_sc_hd__o21ai_0)
+   0.12   10.86 v _3424_/Y (sky130_fd_sc_hd__a21oi_1)
+   0.23   11.10 ^ _3426_/Y (sky130_fd_sc_hd__o21ai_0)
+   0.13   11.22 v _3427_/Y (sky130_fd_sc_hd__a21oi_1)
+   0.20   11.42 v _3429_/X (sky130_fd_sc_hd__o21a_1)
+   0.37   11.79 v _3430_/X (sky130_fd_sc_hd__maj3_1)
+   0.23   12.03 ^ _3431_/Y (sky130_fd_sc_hd__o21ai_0)
+   0.25   12.28 ^ _3434_/X (sky130_fd_sc_hd__maj3_1)
+   0.22   12.50 ^ _3435_/X (sky130_fd_sc_hd__maj3_1)
+   0.08   12.58 v _3437_/Y (sky130_fd_sc_hd__a21oi_1)
+   0.38   12.96 ^ _4124_/Y (sky130_fd_sc_hd__o311ai_0)
+   0.15   13.11 v _4126_/Y (sky130_fd_sc_hd__a21oi_1)
+   0.38   13.49 v _4128_/X (sky130_fd_sc_hd__maj3_1)
+   0.23   13.73 v _4129_/X (sky130_fd_sc_hd__or2_0)
+   0.15   13.88 ^ _4134_/Y (sky130_fd_sc_hd__a21oi_1)
+   0.06   13.94 v _4437_/Y (sky130_fd_sc_hd__nor3_1)
+   0.54   14.48 v _4460_/X (sky130_fd_sc_hd__or4b_1)
+   0.49   14.97 v _4923_/X (sky130_fd_sc_hd__or4_1)
+   0.30   15.27 v _4924_/X (sky130_fd_sc_hd__or3_1)
+   0.30   15.57 v _4925_/X (sky130_fd_sc_hd__a2111o_1)
+   1.52   17.09 ^ _4927_/Y (sky130_fd_sc_hd__nor4_1)
+   0.92   18.00 ^ _4929_/X (sky130_fd_sc_hd__o31a_1)
+   0.26   18.26 ^ _5156_/Y (sky130_fd_sc_hd__mux2i_1)
+   0.08   18.34 v _5158_/Y (sky130_fd_sc_hd__a211oi_1)
+   0.00   18.34 v _6997_/D (sky130_fd_sc_hd__dfxtp_1)
+          18.34   data arrival time
+
+  20.00   20.00   clock clk (rise edge)
+   0.00   20.00   clock network delay (ideal)
+   0.00   20.00   clock reconvergence pessimism
+          20.00 ^ _6997_/CLK (sky130_fd_sc_hd__dfxtp_1)
+  -0.16   19.84   library setup time
+          19.84   data required time
+---------------------------------------------------------
+          19.84   data required time
+         -18.34   data arrival time
+---------------------------------------------------------
+           1.49   slack (MET)
+
+wns max 0.00
+clk period_min = 0.00 fmax = inf
+\end{lstlisting}
+
+\subsection{How to read the report}
+
+\paragraph{Header.}
+\texttt{Startpoint} and \texttt{Endpoint} name where the worst path begins and ends. Here it begins at
+input port \texttt{imem\_data[4]} (bit 4 of the instruction, part of the opcode) and ends at the
+\texttt{D} input of flip-flop \texttt{\_6997\_}, a \cell{dfxtp\_1}, which in this netlist means a
+\textbf{PC} flip-flop. \texttt{Path Type: max} means this is a setup check (the path must not be too
+slow).
+
+\paragraph{The table.}
+Each row is one cell on the path:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Delay}: time added by this cell.
+  \item \textbf{Time}: running total since the clock edge.
+  \item \texttt{\^{}} or \texttt{v}: whether the signal is rising or falling at that point. Delays
+        differ for the two directions.
+  \item \texttt{\_5893\_/Y (sky130\_fd\_sc\_hd\_\_a2111oi\_0)}: the instance name Yosys generated,
+        its output pin, and the cell type.
+\end{itemize}
+
+\paragraph{The bottom section.}
+The next clock edge arrives at 20.00\,ns. The flip-flop needs its input stable 0.16\,ns before that
+edge (\texttt{library setup time}), so the \texttt{data required time} is 19.84\,ns. The data arrives at
+18.34\,ns, leaving \textbf{1.49\,ns of slack: the path meets timing.}
+
+\subsection{What the critical path is doing}
+
+The cell types reveal which hardware each section of the path passes through:
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{4.3cm}X@{}}
+\toprule
+Time (ns) & Cells & Hardware \\
+\midrule
+0.00 -- 0.40  & \cell{nand3b}, \cell{nor3}        & \textbf{Decoder} recognising the opcode \\
+0.40 -- 7.33  & \cell{a2111oi\_0} (4.74\,ns), \cell{a31oi\_1} (2.09\,ns) & A decoder output driving a \textbf{large fan-out}, such as a multiplexer select reaching all 32 bits \\
+7.33 -- 13.88 & long chain of \cell{maj3}         & \textbf{ALU adder}: \cell{maj3} (majority of three) is a carry function, so a chain of them is a \textbf{ripple-carry} adder in which each bit waits for the previous carry \\
+13.88 -- 18.00 & \cell{or4}, \cell{or3}, \cell{nor4} & A wide OR over all 32 result bits: the \texttt{alu\_zero} flag ($\text{result} = 0$) \\
+18.00 -- 18.34 & \cell{mux2i}, \cell{a211oi}      & \textbf{Next-PC multiplexer} choosing between \texttt{pc+4} and the branch target \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+So the critical path is \textbf{instruction $\rightarrow$ decoder $\rightarrow$ ALU subtraction
+$\rightarrow$ zero flag $\rightarrow$ branch decision $\rightarrow$ PC}, which is a
+\textbf{conditional branch} such as \texttt{beq}. Within the core, the branch is the only path that needs
+the ALU's complete result, through all 32 bits of the zero detector, before it can decide where to go
+next.
+
+\paragraph{The two summary lines.}
+\begin{itemize}[leftmargin=*]
+  \item \texttt{wns max 0.00}: no path has negative slack. WNS reports only \emph{negative} slack, so 0
+        means every path meets timing.
+  \item \texttt{period\_min = 0.00 fmax = inf}: this command measures only paths from one flip-flop to
+        another. The critical path starts at an input port, so it is not included. The useful number is
+        computed from the slack instead (Section~\ref{sec:tmin}):
+        \[
+          T_{\min} = T_{\text{clk}} - \text{slack} = 20 - 1.49 = 18.51\text{\,ns}, \qquad
+          f_{\max} = \frac{1}{18.51\text{\,ns}} \approx 54\text{\,MHz}.
+        \]
+\end{itemize}
+
+\paragraph{The three legs in this report.} The same number can be rebuilt from the three legs of
+Section~\ref{sec:tmin}:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Leg & Value & Where it appears in the report \\
+\midrule
+Clock-to-Q   & 0\,ns       & the path starts at an input port with \texttt{input external delay} 0, \\
+             &             & so there is no launching flip-flop (``instant memory'') \\
+Combinational & 18.34\,ns  & \texttt{data arrival time} \\
+Setup        & 0.16\,ns    & \texttt{library setup time} of the PC flip-flop \\
+\midrule
+$T_{\min}$   & \textbf{18.50\,ns} & matches $20 - 1.49 = 18.51$ (the report rounds to 2 decimals) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+For a true register-to-register path, for example from a PC flip-flop through \texttt{pc+4} back to a PC
+flip-flop, the first leg would be the \cell{dfxtp\_1}'s own clock-to-Q delay, which the report would
+show as the first row after the clock edge.
+
+\paragraph{Two weaknesses visible in the report.}
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{One weak gate takes 4.74\,ns}, about a quarter of the whole path, where a typical gate
+        takes 0.1--0.3\,ns. The \cell{\_0} suffix is the weakest drive strength, and it is driving a
+        large load. ABC optimized for area, so it chose the smallest cell and inserted no buffers.
+  \item \textbf{The adder is ripple-carry}, the simplest and slowest structure for 32 bits. Faster
+        adders (carry-lookahead, prefix adders) trade area for speed.
+\end{enumerate}
+
+%=====================================================================
+\section{Experiment: timing-driven mapping}
+%=====================================================================
+
+\subsection{Hypothesis}
+
+By default ABC minimizes area. ABC's \texttt{-D} option sets a \textbf{delay target}, after which it
+should choose stronger cells and add buffers to meet it. The expectation was a faster path at the cost
+of some extra area.
+
+\subsection{What changed}
+
+A copy of the Sky130 script, \texttt{synth/synth\_sky130\_timing.ys}, differs in two lines:
+
+\begin{lstlisting}[style=script]
+# Delay target of 10 ns, given in picoseconds
+abc -liberty synth/sky130_fd_sc_hd__tt_025C_1v80.lib -D 10000 -dont_use *lpflow* -dont_use *probe*
+
+# Separate output file, so the area-optimized netlist is kept
+write_verilog -noattr synth/core_netlist_timing.v
+\end{lstlisting}
+
+The timing script \texttt{sta/sta\_timing.tcl} is a copy of \texttt{sta/sta.tcl} with one change: its
+\texttt{read\_verilog} line loads the new netlist, \texttt{synth/core\_netlist\_timing.v}. Keeping the
+clock and constraints identical makes the comparison fair.
+
+\begin{lstlisting}[style=shell]
+yosys -s synth/synth_sky130_timing.ys | grep -E "Chip area|sequential"
+sta -exit sta/sta_timing.tcl
+\end{lstlisting}
+
+\subsection{Result}
+
+\begin{lstlisting}[style=out]
+   Chip area for module '\core': 55996.204800
+     of which used for sequential elements: 31390.105600 (56.06%)
+\end{lstlisting}
+
+\begin{lstlisting}[style=out]
+Startpoint: imem_data[0] (input port clocked by clk)
+Endpoint: _7001_ (rising edge-triggered flip-flop clocked by clk)
+
+  Delay    Time   Description
+---------------------------------------------------------
+   0.00    0.00 v imem_data[0] (in)
+   0.10    0.10 ^ _5279_/Y (sky130_fd_sc_hd__nand3_1)
+   0.29    0.39 v _5852_/Y (sky130_fd_sc_hd__nor3_1)
+   0.39    0.78 ^ _5886_/Y (sky130_fd_sc_hd__nand2b_1)
+   0.12    0.90 v _5952_/Y (sky130_fd_sc_hd__o31ai_1)
+   4.37    5.27 ^ _5963_/Y (sky130_fd_sc_hd__nor4_1)
+   7.23   12.50 v _3289_/Y (sky130_fd_sc_hd__o21ai_0)
+   0.80   13.30 ^ _3290_/Y (sky130_fd_sc_hd__nand2_1)
+   ...         (adder and zero-detect chain)
+   0.53   21.39 v _4925_/X (sky130_fd_sc_hd__or4_1)
+   0.14   21.52 v _4927_/Y (sky130_fd_sc_hd__xnor2_1)
+   2.22   23.75 ^ _4928_/Y (sky130_fd_sc_hd__a21oi_1)
+   0.33   24.08 ^ _5133_/Y (sky130_fd_sc_hd__mux2i_1)
+   ...
+   0.00   24.36 v _7001_/D (sky130_fd_sc_hd__dfxtp_1)
+          24.36   data arrival time
+
+          19.88   data required time
+         -24.36   data arrival time
+---------------------------------------------------------
+          -4.48   slack (VIOLATED)
+
+wns max -4.48
+\end{lstlisting}
+
+\subsection{Comparison}
+
+\begin{center}
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+Mapping & Area ($\mu$m$^2$) & Arrival (ns) & Slack at 20\,ns & Status \\
+\midrule
+Area-optimized (default)  & 56{,}319 & 18.34 & $+1.49$ & met \\
+Timing-driven (\texttt{-D 10000}) & 55{,}996 & 24.36 & $-4.48$ & \textbf{violated} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The timing-driven version came out \textbf{slightly smaller and 6\,ns slower}, the opposite of the
+hypothesis.
+
+\subsection{Why it got worse}
+
+ABC and OpenSTA use \textbf{different delay models}:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{ABC} estimates delays with a simplified model during mapping. It does not see the real
+        \emph{load} on each net, in particular how many cells a signal drives outside the portion of logic
+        it is working on.
+  \item \textbf{OpenSTA} computes each cell's delay from the actual load it drives, using the full
+        tables in the \texttt{.lib}.
+\end{itemize}
+
+By its own estimate, ABC most likely judged the 10\,ns target already met, and spent the remaining
+effort reducing area, which is why the area decreased. In doing so it kept, or chose, weak cells on
+heavily loaded nets. The report shows this directly:
+
+\begin{center}
+\begin{tabular}{@{}lrl@{}}
+\toprule
+Cell & Delay (ns) & Likely role \\
+\midrule
+\cell{\_5963\_} \cell{nor4\_1}  & 4.37 & decoder output with large fan-out \\
+\cell{\_3289\_} \cell{o21ai\_0} & 7.23 & weakest drive strength on a heavily loaded net \\
+\cell{\_4928\_} \cell{a21oi\_1} & 2.22 & branch-decision signal driving the PC multiplexers \\
+\midrule
+\textbf{Sum} & \textbf{13.82} & over half of the 24.36\,ns path \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+These are \textbf{high-fan-out nets}: a single small gate driving dozens of others, typically control
+signals (multiplexer selects, \texttt{alu\_op} bits) that reach every bit of the 32-bit datapath.
+
+\note{\textbf{Lesson.} Synthesis tools \emph{estimate} timing; only static timing analysis on the final
+netlist gives the real answer, so a tool's claim of meeting a target must always be verified. Production
+flows add a dedicated \textbf{repair} step after mapping (for example OpenROAD's \texttt{repair\_design}),
+which uses real STA to \emph{upsize} weak cells and \emph{insert buffers} on high-fan-out nets.
+ABC's \texttt{-D} option does not replace that step.}
+
+%=====================================================================
+\section{Limitations of these numbers}
+%=====================================================================
+
+The results are a first estimate. Each simplification below makes them optimistic:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Instant memories.} Input and output delays are 0, so instruction fetch and data-memory
+        access add no time. In the real single-cycle path, both lie on the critical path for
+        \texttt{lw}.
+  \item \textbf{Ideal clock.} The clock reaches every flip-flop at the same instant. A real clock tree
+        has skew and delay.
+  \item \textbf{No wires.} Without placement and routing, wire capacitance and resistance are ignored;
+        only cell input capacitances are counted as load.
+  \item \textbf{One corner.} Only typical conditions (tt, 25\,$^\circ$C, 1.80\,V) were analysed.
+        Sign-off requires the slow corner, where the design is slowest.
+  \item \textbf{Setup only.} Only \texttt{max} (setup) paths were reported. Hold checks (\texttt{min}
+        paths) matter once a real clock tree exists.
+\end{itemize}
+
+%=====================================================================
+\section{Summary and next steps}
+%=====================================================================
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Metric & Value \\
+\midrule
+Generic cells                  & 6{,}603 \\
+Flip-flops                     & 1{,}056 (PC 32, register file 1{,}024) \\
+Sky130 cells                   & 4{,}188 \\
+Cell area                      & 56{,}319\um{} ($\approx$ 0.056\,mm$^2$) \\
+Sequential share of area       & 55.7\% \\
+Register file share (incl.\ read muxes) & $\approx$ 70\% \\
+Critical path                  & branch: decoder $\rightarrow$ ALU $\rightarrow$ zero flag $\rightarrow$ next PC \\
+Critical path delay            & 18.34\,ns \\
+Maximum frequency (instant memories) & $\approx$ 54\,MHz \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Key takeaways.}
+\begin{enumerate}[leftmargin=*]
+  \item In a simple processor, \textbf{storage dominates area}: the register file is about 70\% of the
+        core. This is why real designs implement register files and memories as dedicated macros.
+  \item The single-cycle critical path is long because \textbf{one cycle must contain an entire
+        instruction}: decode, ALU, zero detection and next-PC selection all in series.
+  \item \textbf{Tools must be verified.} Timing-driven mapping made the design slower because ABC's delay
+        estimates ignored real loads. Sign-off STA revealed the problem.
+\end{enumerate}
+
+\paragraph{Next steps.}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{5-stage pipeline.} Pipeline registers break the 18\,ns path into five stages of roughly
+        4--5\,ns each, which is the main reason pipelines exist. These results are the ``before'' numbers
+        for that comparison.
+  \item \textbf{Realistic memory delays}, by setting non-zero input and output delays.
+  \item \textbf{Faster adder}, to shorten the ripple-carry chain at some cost in area.
+  \item \textbf{Full place-and-route} (OpenROAD/OpenLane), which adds buffering, gate sizing, wires and a
+        real clock tree.
+\end{itemize}
+
+\end{document}
