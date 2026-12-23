@@ -1,18 +1,26 @@
+`ifdef USE_PIPE
+  `define CORE_PATH dut.gen_pipe.core_inst
+  `define PIPE_VAL  1
+`else
+  `define CORE_PATH dut.gen_single.core_inst
+  `define PIPE_VAL  0
+`endif
+
 module cpu_tb;
 
     reg clk = 0; always #5 clk = ~clk;
     reg reset;
-    cpu #(.PROG("tb/prog_c.hex")) dut (.clk(clk), .reset(reset));
+    cpu #(.PROG("tb/prog_c.hex"), .PIPE(`PIPE_VAL)) dut (.clk(clk), .reset(reset));
 
     always @(posedge clk) if (!reset)
         $display("pc=%h instr=%h x1=%h x2=%h", dut.imem_addr, dut.imem_data,
-           dut.core_inst.regfile_inst.regs[1], dut.core_inst.regfile_inst.regs[2]);
+           `CORE_PATH.regfile_inst.regs[1], `CORE_PATH.regfile_inst.regs[2]);
 
     integer errors = 0;
     task check_reg(input [4:0] r, input [31:0] exp);
         begin
-            if (dut.core_inst.regfile_inst.regs[r] !== exp) begin
-                $display("FAIL: x%0d = %h, expected %h", r, dut.core_inst.regfile_inst.regs[r], exp);
+            if (`CORE_PATH.regfile_inst.regs[r] !== exp) begin
+                $display("FAIL: x%0d = %h, expected %h", r, `CORE_PATH.regfile_inst.regs[r], exp);
                 errors = errors + 1;
             end
         end

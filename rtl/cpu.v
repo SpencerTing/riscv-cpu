@@ -1,9 +1,10 @@
 `default_nettype none
 
-module cpu #(parameter PROG = "tb/prog_a.hex") (
+module cpu #(parameter PROG = "tb/prog_a.hex", parameter PIPE = 0) (
     input wire clk,
     input wire reset
 );
+
     // Instruction fetch: core <-> imem
     wire [31:0] imem_addr, imem_data;
 
@@ -11,10 +12,20 @@ module cpu #(parameter PROG = "tb/prog_a.hex") (
     wire [31:0] bus_addr, bus_wdata, bus_rdata;
     wire        bus_we;
 
-    core core_inst (.clk(clk), .reset(reset),
+    generate
+        if (PIPE) begin: gen_pipe
+            core_pipe core_inst (.clk(clk), .reset(reset),
                     .imem_addr(imem_addr), .imem_data(imem_data),                      // instruction fetch
                     .bus_addr(bus_addr), .bus_wdata(bus_wdata), .bus_we(bus_we),       // data write
                     .bus_rdata(bus_rdata));                                            // data read
+        end else begin: gen_single
+            core core_inst (.clk(clk), .reset(reset),
+                    .imem_addr(imem_addr), .imem_data(imem_data),                      // instruction fetch
+                    .bus_addr(bus_addr), .bus_wdata(bus_wdata), .bus_we(bus_we),       // data write
+                    .bus_rdata(bus_rdata));                                            // data read
+        end                                    
+    endgenerate
+    
 
     // Instruction Memory
     imem #(.INIT_FILE(PROG)) imem_inst (.instr_addr(imem_addr), .instr(imem_data));
